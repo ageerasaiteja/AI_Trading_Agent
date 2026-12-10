@@ -1,0 +1,212 @@
+"""Authenticated dashboard, export, collector and Binance Demo order API."""
+import asyncio
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+import hmac
+import json
+import logging
+from pathlib import Path
+import secrets
+import threading
+import time
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel, Field
+
+from . import database
+from .config import Settings
+from .history import daily_log_path, load_recent_history
+from .main import collector_loop
+from .orders import submit_demo_trade, sync_demo_trades
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("btc_agent.web")
+settings = Settings.from_env()
+_history_lock = threading.Lock()
+_history_cache = {"expires": 0.0, "data": None}
+app = FastAPI(title="BTC Spot Demo Dashboard", docs_url=None, redoc_url=None)
+basic = HTTPBasic(auto_error=False)
+HTML_PATH = Path(__file__).parent / "static" / "index.html"
+
+
+class TradeRequest(BaseModel):
+    entry_price: str = Field(min_length=1, max_length=32)
+    investment_usdt: str = Field(min_length=1, max_length=32)
+    stop_loss_price: str = Field(min_length=1, max_length=32)
+    take_profit_price: str = Field(min_length=1, max_length=32)
+
+
+def require_auth(credentials: HTTPBasicCredentials | None = Depends(basic)) -> str:
+    if not settings.dashboard_password:
+        raise HTTPException(status_code=503, detail="Set DASHBOARD_PASSWORD in .env before using the dashboard")
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Sign in required", headers={"WWW-Authenticate": "Basic"})
+    user_ok = hmac.compare_digest(credentials.username, settings.dashboard_user)
+    pass_ok = hmac.compare_digest(credentials.password, settings.dashboard_password)
+    if not (user_ok and pass_ok):
+        raise HTTPException(status_code=401, detail="Invalid dashboard credentials", headers={"WWW-Authenticate": "Basic"})
+    return credentials.username
+
+
+def require_csrf(request: Request, token: str | None = Header(default=None, alias="X-CSRF-Token")) -> None:
+    cookie_token = request.cookies.get("csrf_token", "")
+    if not token or not cookie_token or not hmac.compare_digest(token, cookie_token):
+        raise HTTPException(status_code=403, detail="Missing or invalid CSRF token")
+
+
+def _latest_record() -> dict | None:
+    configured = Path(settings.output_path)
+    directory = configured.parent if configured.suffix.lower() == ".jsonl" else configured
+    stem = configured.stem if configured.suffix.lower() == ".jsonl" else "agent_log"
+    paths = list(directory.glob(f"{stem}_*.jsonl"))
+    if configured.suffix.lower() == ".jsonl" and configured.exists():
+        paths.append(configured)
+    for path in sorted(set(paths), key=lambda item: item.stat().st_mtime, reverse=True):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for line in reversed(lines[-500:]):
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if record.get("market"):
+                    return record
+        except OSError:
+            continue
+    return None
+
+
+def _recent_history(force: bool = False) -> dict:
+    with _history_lock:
+        if force or _history_cache["data"] is None or time.monotonic() >= _history_cache["expires"]:
+            _history_cache["data"] = load_recent_history(settings.output_path, datetime.now(timezone.utc), days=3)
+            _history_cache["expires"] = time.monotonic() + 60
+        return _history_cache["data"]
+
+
+def _dashboard_data() -> dict:
+    latest = _latest_record() or {}
+    trades = database.list_trades(settings.database_path)
+    pnl_periods = database.realized_pnl_periods(settings.database_path, settings.dashboard_timezone)
+    active = [item for item in trades if not item.get("closed_at") and (item.get("entry_status") not in {"REJECTED", "CANCELED", "EXPIRED"} or float(item.get("executed_qty") or 0) > 0)]
+    return {
+        "mode": "BINANCE SPOT DEMO ONLY",
+        "market_data": latest.get("market"),
+        "observed_at": latest.get("observed_at"),
+        "news": latest.get("news", []),
+        "collection_error": latest.get("error"),
+        "history": _recent_history(),
+        "demo_api_configured": bool(settings.binance_demo_api_key and settings.binance_demo_api_secret),
+        "trades": trades,
+        "pnl_periods": pnl_periods,
+        "summary": {
+            "trade_count": len(trades), "active_count": len(active),
+            "closed_count": pnl_periods["closed_count"], "wins": pnl_periods["wins"],
+            "realized_demo_pnl_usdt": pnl_periods["total"],
+        },
+    }
+
+
+@app.on_event("startup")
+async def startup() -> None:
+    database.init_db(settings.database_path)
+    app.state.collect_task = asyncio.create_task(collector_loop(settings))
+    app.state.trade_task = asyncio.create_task(_trade_tracker_loop())
+
+
+@app.on_event("shutdown")
+async def shutdown() -> None:
+    for name in ("collect_task", "trade_task"):
+        task = getattr(app.state, name, None)
+        if task:
+            task.cancel()
+
+
+async def _trade_tracker_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(sync_demo_trades, settings)
+        except Exception:
+            log.exception("Demo order tracking pass failed")
+        await asyncio.sleep(settings.trade_poll_seconds)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home(_: str = Depends(require_auth)):
+    token = secrets.token_urlsafe(24)
+    html = HTML_PATH.read_text(encoding="utf-8").replace("__CSRF_TOKEN__", token)
+    response = HTMLResponse(html)
+    response.set_cookie("csrf_token", token, httponly=False, samesite="strict", secure=False, path="/")
+    return response
+
+
+@app.get("/api/dashboard")
+def dashboard(_: str = Depends(require_auth)):
+    return _dashboard_data()
+
+
+@app.get("/api/export")
+def export_data(_: str = Depends(require_auth)):
+    now = datetime.now(timezone.utc)
+    latest = _latest_record() or {}
+    package = {
+        "schema": "btc-chatgpt-analysis-v1",
+        "exported_at": now.isoformat(),
+        "symbol": settings.symbol,
+        "current_market": latest.get("market"),
+        "current_news": latest.get("news", []),
+        "last_3_days": _recent_history(force=True),
+    }
+    filename = f"btc_analysis_{now:%Y-%m-%d}.json"
+    return JSONResponse(
+        package,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/trades", status_code=201, dependencies=[Depends(require_csrf)])
+def create_demo_trade(body: TradeRequest, _: str = Depends(require_auth)):
+    try:
+        values = [Decimal(body.entry_price), Decimal(body.investment_usdt), Decimal(body.stop_loss_price), Decimal(body.take_profit_price)]
+        if not all(value.is_finite() for value in values):
+            raise ValueError("Prices and investment amount must be finite numbers")
+        if not settings.binance_demo_api_key or not settings.binance_demo_api_secret:
+            raise HTTPException(status_code=503, detail="Add Binance Demo API keys to .env first")
+        if not (values[0] > 0 and values[1] > 0 and values[2] > 0 and values[3] > 0):
+            raise ValueError("Prices and investment amount must be greater than zero")
+        if not values[2] < values[0] < values[3]:
+            raise ValueError("For BTC Spot Demo, stop must be below entry and take-profit above entry")
+        if (values[0] - values[2]) / values[0] * Decimal("100") > Decimal("0.5"):
+            raise ValueError("Stop loss must be no more than 0.5% below entry")
+        result = submit_demo_trade(
+            settings, body.entry_price, body.investment_usdt, body.stop_loss_price, body.take_profit_price
+        )
+        return {"trade": result, "mode": "BINANCE SPOT DEMO ONLY"}
+    except (InvalidOperation, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/trades/{trade_id}/cancel-entry", dependencies=[Depends(require_csrf)])
+def cancel_entry(trade_id: str, _: str = Depends(require_auth)):
+    from .binance_demo import BinanceDemoClient, BinanceDemoError
+    trade = database.get_trade(settings.database_path, trade_id)
+    if not trade:
+        raise HTTPException(status_code=404, detail="Trade not found")
+    if not settings.binance_demo_api_key or not settings.binance_demo_api_secret:
+        raise HTTPException(status_code=503, detail="Binance Demo API keys are not configured")
+    if trade["entry_status"] not in {"NEW", "PARTIALLY_FILLED", "SUBMITTING", "UNKNOWN"}:
+        raise HTTPException(status_code=409, detail="Entry order is no longer cancelable")
+    try:
+        result = BinanceDemoClient(settings.binance_demo_api_key, settings.binance_demo_api_secret).cancel_order(settings.symbol, trade["entry_client_id"])
+        database.update_trade(settings.database_path, trade_id, entry_status=result.get("status", "CANCELED"), last_error=None)
+        return {"trade": database.get_trade(settings.database_path, trade_id)}
+    except BinanceDemoError as exc:
+        database.update_trade(settings.database_path, trade_id, last_error=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/health")
+def health(_: str = Depends(require_auth)):
+    return {"ok": True, "mode": "BINANCE SPOT DEMO ONLY"}

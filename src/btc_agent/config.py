@@ -1,0 +1,45 @@
+from dataclasses import dataclass
+import os
+from dotenv import load_dotenv
+
+
+@dataclass(frozen=True)
+class Settings:
+    poll_interval_seconds: int = 120
+    history_hours: int = 24
+    news_limit: int = 20
+    enable_openai: bool = False
+    symbol: str = "BTCUSDT"
+    binance_base_url: str = "https://data-api.binance.vision"
+    openai_model: str = "gpt-5-mini"
+    output_path: str = "data/agent_log.jsonl"
+    database_path: str = "data/trades.sqlite3"
+    dashboard_user: str = "admin"
+    dashboard_password: str = ""
+    dashboard_host: str = "127.0.0.1"
+    dashboard_port: int = 8000
+    dashboard_timezone: str = "Asia/Kolkata"
+    trade_poll_seconds: int = 20
+    binance_demo_api_key: str = ""
+    binance_demo_api_secret: str = ""
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_dotenv()
+        return cls(
+            poll_interval_seconds=max(60, int(os.getenv("POLL_INTERVAL_SECONDS", "120"))),
+            history_hours=max(1, min(168, int(os.getenv("HISTORY_HOURS", "24")))),
+            news_limit=max(1, min(100, int(os.getenv("NEWS_LIMIT", "20")))),
+            enable_openai=os.getenv("ENABLE_OPENAI", "false").strip().lower() in {"1", "true", "yes", "on"},
+            openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini"),
+            output_path=os.getenv("OUTPUT_PATH", "data/agent_log.jsonl"),
+            database_path=os.getenv("DATABASE_PATH", "data/trades.sqlite3"),
+            dashboard_user=os.getenv("DASHBOARD_USER", "admin"),
+            dashboard_password=os.getenv("DASHBOARD_PASSWORD", ""),
+            dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
+            dashboard_port=max(1, min(65535, int(os.getenv("DASHBOARD_PORT", "8000")))),
+            dashboard_timezone=os.getenv("DASHBOARD_TIMEZONE", "Asia/Kolkata"),
+            trade_poll_seconds=max(5, int(os.getenv("TRADE_POLL_SECONDS", "20"))),
+            binance_demo_api_key=os.getenv("BINANCE_DEMO_API_KEY", ""),
+            binance_demo_api_secret=os.getenv("BINANCE_DEMO_API_SECRET", ""),
+        )
