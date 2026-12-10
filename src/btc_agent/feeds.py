@@ -1,11 +1,18 @@
 """Read-only BTC market and RSS news sources."""
 from datetime import datetime, timezone
 import json
+import logging
+import time
 import urllib.parse
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
 from .config import Settings
+
+log = logging.getLogger("btc_agent.feeds")
+HTTP_TIMEOUT_SECONDS = 15
+TRANSIENT_RETRIES = 2
 
 RSS_FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
@@ -15,8 +22,22 @@ RSS_FEEDS = {
 
 def _get_json(url: str):
     request = urllib.request.Request(url, headers={"User-Agent": "btc-market-monitor/0.1"})
-    with urllib.request.urlopen(request, timeout=15) as response:
-        return json.loads(response.read())
+    for attempt in range(TRANSIENT_RETRIES + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {429, 500, 502, 503, 504} or attempt >= TRANSIENT_RETRIES:
+                raise
+            delay = attempt + 1
+            log.warning("Transient HTTP %s from %s; retrying in %ss (%s/%s)", exc.code, url, delay, attempt + 1, TRANSIENT_RETRIES)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if attempt >= TRANSIENT_RETRIES:
+                raise
+            delay = attempt + 1
+            log.warning("Market data request failed (%s); retrying in %ss (%s/%s)", exc, delay, attempt + 1, TRANSIENT_RETRIES)
+        time.sleep(delay)
+    raise RuntimeError("HTTP retry loop ended unexpectedly")
 
 
 def fetch_market(settings: Settings) -> dict:

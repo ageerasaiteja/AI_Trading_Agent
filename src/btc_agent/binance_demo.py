@@ -3,12 +3,14 @@ from decimal import Decimal, ROUND_DOWN
 import hashlib
 import hmac
 import json
+import logging
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 DEMO_BASE_URL = "https://demo-api.binance.com"
+log = logging.getLogger("btc_agent.binance_demo")
 
 
 class BinanceDemoError(RuntimeError):
@@ -23,35 +25,59 @@ class BinanceDemoClient:
             raise BinanceDemoError("Set Binance Demo API credentials in .env")
         self.api_key = api_key
         self.api_secret = api_secret.encode("utf-8")
+        self._time_offset_ms: int | None = None
+        self._last_time_sync = 0.0
+
+    def _sync_server_time(self) -> None:
+        started_ms = time.time() * 1000
+        response = self.request("GET", "/api/v3/time", signed=False)
+        finished_ms = time.time() * 1000
+        self._time_offset_ms = int(response["serverTime"] - (started_ms + finished_ms) / 2)
+        self._last_time_sync = time.monotonic()
+        log.info("Synchronized Binance Demo clock (offset %+d ms)", self._time_offset_ms)
 
     def request(self, method: str, path: str, params: dict | None = None, signed: bool = True):
-        values = dict(params or {})
-        if signed:
-            values["timestamp"] = int(time.time() * 1000)
-            values.setdefault("recvWindow", 5000)
-        query = urllib.parse.urlencode(values)
-        if signed:
-            signature = hmac.new(self.api_secret, query.encode("utf-8"), hashlib.sha256).hexdigest()
-            query = f"{query}&signature={signature}"
-        url = f"{DEMO_BASE_URL}{path}" + (f"?{query}" if query else "")
-        request = urllib.request.Request(
-            url,
-            data=b"" if method in {"POST", "PUT", "DELETE"} else None,
-            method=method,
-            headers={"X-MBX-APIKEY": self.api_key, "User-Agent": "btc-demo-dashboard/0.1"},
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=12) as response:
-                raw = response.read()
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:1000]
-            raise BinanceDemoError(f"Binance Demo HTTP {exc.code}: {detail}", exc.code) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise BinanceDemoError(f"Binance Demo request outcome is uncertain: {exc}") from exc
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise BinanceDemoError("Binance Demo returned invalid JSON") from exc
+        if signed and (self._time_offset_ms is None or time.monotonic() - self._last_time_sync >= 300):
+            self._sync_server_time()
+
+        for attempt in range(2 if signed else 1):
+            values = dict(params or {})
+            if signed:
+                values["timestamp"] = int(time.time() * 1000) + (self._time_offset_ms or 0)
+                values.setdefault("recvWindow", 10000)
+            query = urllib.parse.urlencode(values)
+            if signed:
+                signature = hmac.new(self.api_secret, query.encode("utf-8"), hashlib.sha256).hexdigest()
+                query = f"{query}&signature={signature}"
+            url = f"{DEMO_BASE_URL}{path}" + (f"?{query}" if query else "")
+            request = urllib.request.Request(
+                url,
+                data=b"" if method in {"POST", "PUT", "DELETE"} else None,
+                method=method,
+                headers={"X-MBX-APIKEY": self.api_key, "User-Agent": "btc-demo-dashboard/0.1"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=12) as response:
+                    raw = response.read()
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:1000]
+                try:
+                    api_code = json.loads(detail).get("code")
+                except (json.JSONDecodeError, AttributeError):
+                    api_code = None
+                if signed and api_code == -1021 and attempt == 0:
+                    log.warning("Binance Demo rejected request timestamp; resynchronizing clock and retrying once")
+                    self._time_offset_ms = None
+                    self._sync_server_time()
+                    continue
+                raise BinanceDemoError(f"Binance Demo HTTP {exc.code}: {detail}", exc.code) from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                raise BinanceDemoError(f"Binance Demo request outcome is uncertain: {exc}") from exc
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise BinanceDemoError("Binance Demo returned invalid JSON") from exc
+        raise BinanceDemoError("Binance Demo timestamp retry did not complete")
 
     def place_limit_buy(self, symbol: str, quantity: str, price: str, client_id: str):
         return self.request("POST", "/api/v3/order", {

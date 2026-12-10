@@ -76,13 +76,23 @@ def submit_demo_trade(settings: Settings, entry: str, investment_usdt: str, stop
     })
 
     try:
+        log.info(
+            "Submitting Binance Demo limit buy: trade_id=%s symbol=%s quantity=%s entry=%s budget=%s stop=%s target=%s",
+            trade_id[:8], settings.symbol, decimal_text(quantity_d), decimal_text(entry_d),
+            decimal_text(investment_d), decimal_text(stop_d), decimal_text(target_d),
+        )
         order = client.place_limit_buy(settings.symbol, decimal_text(quantity_d), decimal_text(entry_d), entry_client_id)
         database.update_trade(
             settings.database_path, trade_id,
             entry_order_id=str(order.get("orderId", "")),
             entry_status=order.get("status", "NEW"), last_error=None,
         )
+        log.info(
+            "Binance Demo entry response: trade_id=%s order_id=%s status=%s",
+            trade_id[:8], order.get("orderId"), order.get("status", "NEW"),
+        )
     except BinanceDemoError as exc:
+        log.error("Binance Demo entry submission failed: trade_id=%s error=%s", trade_id[:8], exc)
         if exc.status is not None and 400 <= exc.status < 500:
             database.update_trade(settings.database_path, trade_id, entry_status="REJECTED", last_error=str(exc))
         else:
