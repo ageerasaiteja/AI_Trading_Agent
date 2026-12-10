@@ -1,6 +1,6 @@
 """Authenticated dashboard, export, collector and Binance Demo order API."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hmac
 import json
@@ -11,8 +11,8 @@ import threading
 import time
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+import jwt
 from pydantic import BaseModel, Field
 
 from . import database
@@ -27,8 +27,13 @@ settings = Settings.from_env()
 _history_lock = threading.Lock()
 _history_cache = {"expires": 0.0, "data": None}
 app = FastAPI(title="BTC Spot Demo Dashboard", docs_url=None, redoc_url=None)
-basic = HTTPBasic(auto_error=False)
 HTML_PATH = Path(__file__).parent / "static" / "index.html"
+LOGIN_PATH = Path(__file__).parent / "static" / "login.html"
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
 
 
 class TradeRequest(BaseModel):
@@ -38,16 +43,20 @@ class TradeRequest(BaseModel):
     take_profit_price: str = Field(min_length=1, max_length=32)
 
 
-def require_auth(credentials: HTTPBasicCredentials | None = Depends(basic)) -> str:
+def require_auth(request: Request) -> str:
     if not settings.dashboard_password:
         raise HTTPException(status_code=503, detail="Set DASHBOARD_PASSWORD in .env before using the dashboard")
-    if credentials is None:
-        raise HTTPException(status_code=401, detail="Sign in required", headers={"WWW-Authenticate": "Basic"})
-    user_ok = hmac.compare_digest(credentials.username, settings.dashboard_user)
-    pass_ok = hmac.compare_digest(credentials.password, settings.dashboard_password)
-    if not (user_ok and pass_ok):
-        raise HTTPException(status_code=401, detail="Invalid dashboard credentials", headers={"WWW-Authenticate": "Basic"})
-    return credentials.username
+    token = request.cookies.get("access_token", "")
+    if not token or not settings.jwt_secret:
+        raise HTTPException(status_code=401, detail="Sign in required")
+    try:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"], options={"require": ["exp", "iat", "sub"]})
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=401, detail="Session expired or invalid") from exc
+    username = payload.get("sub")
+    if not isinstance(username, str) or not hmac.compare_digest(username, settings.dashboard_user):
+        raise HTTPException(status_code=401, detail="Session expired or invalid")
+    return username
 
 
 def require_csrf(request: Request, token: str | None = Header(default=None, alias="X-CSRF-Token")) -> None:
@@ -165,12 +174,60 @@ async def _trade_tracker_loop() -> None:
         await asyncio.sleep(settings.trade_poll_seconds)
 
 
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if not settings.dashboard_password:
+        return HTMLResponse("Set DASHBOARD_PASSWORD in .env before using the dashboard.", status_code=503)
+    try:
+        require_auth(request)
+        return RedirectResponse("/", status_code=303)
+    except HTTPException:
+        return FileResponse(LOGIN_PATH, media_type="text/html")
+
+
+@app.post("/api/login")
+def login(body: LoginRequest, request: Request):
+    if not settings.dashboard_password or not settings.jwt_secret:
+        raise HTTPException(status_code=503, detail="Set DASHBOARD_PASSWORD in .env before using the dashboard")
+    user_ok = hmac.compare_digest(body.username, settings.dashboard_user)
+    pass_ok = hmac.compare_digest(body.password, settings.dashboard_password)
+    if not (user_ok and pass_ok):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    now = datetime.now(timezone.utc)
+    token = jwt.encode(
+        {"sub": body.username, "iat": now, "exp": now + timedelta(seconds=settings.jwt_expiration_seconds)},
+        settings.jwt_secret,
+        algorithm="HS256",
+    )
+    csrf_token = secrets.token_urlsafe(24)
+    response = JSONResponse({"ok": True})
+    secure = request.url.scheme == "https"
+    response.set_cookie("access_token", token, httponly=True, samesite="strict", secure=secure, max_age=settings.jwt_expiration_seconds, path="/")
+    response.set_cookie("csrf_token", csrf_token, httponly=False, samesite="strict", secure=secure, max_age=settings.jwt_expiration_seconds, path="/")
+    return response
+
+
+@app.post("/api/logout", dependencies=[Depends(require_csrf)])
+def logout():
+    response = JSONResponse({"ok": True})
+    response.delete_cookie("access_token", path="/")
+    response.delete_cookie("csrf_token", path="/")
+    return response
+
+
 @app.get("/", response_class=HTMLResponse)
-async def home(_: str = Depends(require_auth)):
+async def home(request: Request):
+    try:
+        require_auth(request)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            return HTMLResponse(exc.detail, status_code=503)
+        return RedirectResponse("/login", status_code=303)
     token = secrets.token_urlsafe(24)
     html = HTML_PATH.read_text(encoding="utf-8").replace("__CSRF_TOKEN__", token)
     response = HTMLResponse(html)
-    response.set_cookie("csrf_token", token, httponly=False, samesite="strict", secure=False, path="/")
+    secure = request.url.scheme == "https"
+    response.set_cookie("csrf_token", token, httponly=False, samesite="strict", secure=secure, max_age=settings.jwt_expiration_seconds, path="/")
     return response
 
 

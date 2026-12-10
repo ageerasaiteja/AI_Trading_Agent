@@ -44,7 +44,7 @@ Start in the foreground first:
 PYTHONPATH=src uvicorn btc_agent.server:app --app-dir src --host 127.0.0.1 --port 8000
 ```
 
-The app binds to localhost. For secure browser access from your Windows PC, keep an SSH tunnel open:
+The dashboard uses JWT sessions in an HttpOnly cookie. Set a long `DASHBOARD_PASSWORD`; `JWT_SECRET` can be left blank for a signing key derived from that password, or set it to a separate random secret. Sessions expire after `JWT_EXPIRATION_SECONDS` (default 86400 seconds / 24 hours). The app binds to localhost. For secure browser access from your Windows PC, keep an SSH tunnel open:
 
 ```cmd
 ssh -L 8000:127.0.0.1:8000 opc@YOUR_ORACLE_VM_IP
@@ -82,7 +82,8 @@ Follow the setup notes and copy-ready instructions in `chatgpt/BTC_SPOT_DEMO_GPT
 
 ## Operational notes
 
-- Dashboard/API access uses HTTP Basic authentication and a CSRF token. The localhost bind plus SSH tunnel protects the browser connection.
+- Dashboard/API access uses JWT authentication and a CSRF token. The localhost bind plus SSH tunnel protects the browser connection.
+- Market collection, demo order tracking, and dashboard data refresh run every 10 seconds by default. These frequent requests may encounter upstream API rate limits.
 - The displayed realized P&L is an estimate from average entry/exit fill prices and does not subtract fees.
 - The dashboard summarizes closed-trade P&L for today, this Monday-starting week, this month, and all time using `DASHBOARD_TIMEZONE` (default `Asia/Kolkata`). INR equivalents use the latest published USD/INR reference rate.
 - RSS feed failures are recorded in each collection cycle; market collection continues on the next cycle.

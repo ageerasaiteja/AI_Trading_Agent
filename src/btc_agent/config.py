@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import hashlib
 import os
 from dotenv import load_dotenv
 
@@ -16,6 +17,8 @@ class Settings:
     database_path: str = "data/trades.sqlite3"
     dashboard_user: str = "admin"
     dashboard_password: str = ""
+    jwt_secret: str = ""
+    jwt_expiration_seconds: int = 86400
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8000
     dashboard_timezone: str = "Asia/Kolkata"
@@ -26,6 +29,10 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
+        dashboard_password = os.getenv("DASHBOARD_PASSWORD", "")
+        jwt_secret = os.getenv("JWT_SECRET", "").strip()
+        if not jwt_secret and dashboard_password:
+            jwt_secret = hashlib.sha256(("btc-agent-jwt-v1:" + dashboard_password).encode("utf-8")).hexdigest()
         return cls(
             poll_interval_seconds=max(1, int(os.getenv("POLL_INTERVAL_SECONDS", "10"))),
             history_hours=max(1, min(168, int(os.getenv("HISTORY_HOURS", "24")))),
@@ -35,7 +42,9 @@ class Settings:
             output_path=os.getenv("OUTPUT_PATH", "data/agent_log.jsonl"),
             database_path=os.getenv("DATABASE_PATH", "data/trades.sqlite3"),
             dashboard_user=os.getenv("DASHBOARD_USER", "admin"),
-            dashboard_password=os.getenv("DASHBOARD_PASSWORD", ""),
+            dashboard_password=dashboard_password,
+            jwt_secret=jwt_secret,
+            jwt_expiration_seconds=max(600, int(os.getenv("JWT_EXPIRATION_SECONDS", "86400"))),
             dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=max(1, min(65535, int(os.getenv("DASHBOARD_PORT", "8000")))),
             dashboard_timezone=os.getenv("DASHBOARD_TIMEZONE", "Asia/Kolkata"),
