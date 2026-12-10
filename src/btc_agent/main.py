@@ -14,13 +14,20 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("btc_agent")
 
 
-def run_once(settings: Settings) -> dict:
+def run_once(settings: Settings, news_snapshot: list[dict] | None = None) -> dict:
     observed_at = datetime.now(timezone.utc)
     record = {
         "observed_at": observed_at.isoformat(),
         "symbol": settings.symbol,
         "execution": {"enabled": False, "status": "not_submitted"},
     }
+    if news_snapshot is not None:
+        record["news"] = news_snapshot
+    else:
+        log.info("Collecting news headlines for this standalone cycle")
+        record["news"] = fetch_news(settings.news_limit)
+        news_count = sum(1 for item in record["news"] if not item.get("fetch_error"))
+        log.info("News collection finished: %d headlines", news_count)
     try:
         log.info("Collecting %s market data from Binance", settings.symbol)
         record["market"] = fetch_market(settings)
@@ -30,10 +37,6 @@ def run_once(settings: Settings) -> dict:
             record["market"]["price_change_24h_pct"],
             len(record["market"]["candles_1h"]),
         )
-        log.info("Collecting news headlines")
-        record["news"] = fetch_news(settings.news_limit)
-        news_count = sum(1 for item in record["news"] if not item.get("fetch_error"))
-        log.info("News collection finished: %d headlines", news_count)
     except Exception as exc:
         record["error"] = f"{type(exc).__name__}: {exc}"
         log.exception("Monitoring cycle failed")
@@ -47,8 +50,31 @@ def run_once(settings: Settings) -> dict:
 
 
 async def collector_loop(settings: Settings) -> None:
-    log.info("Starting BTC monitor; interval=%ss; Binance orders are Demo-only", settings.poll_interval_seconds)
-    while True:
-        started = time.monotonic()
-        await asyncio.to_thread(run_once, settings)
-        await asyncio.sleep(max(1, settings.poll_interval_seconds - (time.monotonic() - started)))
+    log.info(
+        "Starting BTC monitor; market interval=%ss, news interval=%ss; Binance orders are Demo-only",
+        settings.poll_interval_seconds, settings.news_poll_interval_seconds,
+    )
+    news_cache: dict[str, list[dict]] = {"items": []}
+
+    async def collect_news() -> None:
+        while True:
+            started = time.monotonic()
+            try:
+                log.info("Collecting news headlines")
+                items = await asyncio.to_thread(fetch_news, settings.news_limit)
+                news_cache["items"] = items
+                news_count = sum(1 for item in items if not item.get("fetch_error"))
+                log.info("News collection finished: %d headlines", news_count)
+            except Exception:
+                log.exception("News collection failed; keeping the previous headlines")
+            await asyncio.sleep(max(1, settings.news_poll_interval_seconds - (time.monotonic() - started)))
+
+    news_task = asyncio.create_task(collect_news())
+    try:
+        while True:
+            started = time.monotonic()
+            snapshot = list(news_cache["items"])
+            await asyncio.to_thread(run_once, settings, snapshot)
+            await asyncio.sleep(max(1, settings.poll_interval_seconds - (time.monotonic() - started)))
+    finally:
+        news_task.cancel()

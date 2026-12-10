@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 @dataclass(frozen=True)
 class Settings:
     poll_interval_seconds: int = 10
+    news_poll_interval_seconds: int = 120
     history_hours: int = 24
     news_limit: int = 20
     enable_openai: bool = False
@@ -35,6 +36,7 @@ class Settings:
             jwt_secret = hashlib.sha256(("btc-agent-jwt-v1:" + dashboard_password).encode("utf-8")).hexdigest()
         return cls(
             poll_interval_seconds=max(1, int(os.getenv("POLL_INTERVAL_SECONDS", "10"))),
+            news_poll_interval_seconds=max(1, int(os.getenv("NEWS_POLL_INTERVAL_SECONDS", "120"))),
             history_hours=max(1, min(168, int(os.getenv("HISTORY_HOURS", "24")))),
             news_limit=max(1, min(100, int(os.getenv("NEWS_LIMIT", "20")))),
             enable_openai=os.getenv("ENABLE_OPENAI", "false").strip().lower() in {"1", "true", "yes", "on"},

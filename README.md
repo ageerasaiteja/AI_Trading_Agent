@@ -4,7 +4,7 @@ A single-process service for an Oracle VM. It continuously collects BTCUSDT Spot
 
 ## How the workflow works
 
-1. The service collects public Binance price, 24-hour stats, hourly candles, and headlines every ten seconds by default. It writes full snapshots to UTC date-based JSONL files such as `data/agent_log_2026-12-10.jsonl`.
+1. The service collects public Binance price, 24-hour stats, and hourly candles every ten seconds by default. RSS headlines are refreshed every 120 seconds and the latest collected headlines are included in market snapshots. It writes full snapshots to UTC date-based JSONL files such as `data/agent_log_2026-12-10.jsonl`.
 2. Open the dashboard and select **Export 72h data**. The downloaded JSON includes current market/news plus hourly observations, deduplicated candles, and headlines for the trailing 72 hours.
 3. Open the custom GPT you create using `chatgpt/BTC_SPOT_DEMO_GPT.md`, attach the exported JSON, and review its LONG/HOLD analysis.
 4. Enter the reviewed entry, your investment amount in USDT (approximately USD), stop and take-profit into the dashboard. The app calculates BTC quantity from the budget and entry price, rounds it down to Binance's quantity step, validates a maximum 0.5% stop distance, submits a BTCUSDT Spot Demo limit buy, tracks fills, and submits a Binance OCO take-profit/stop exit after the entry fills.
@@ -83,7 +83,7 @@ Follow the setup notes and copy-ready instructions in `chatgpt/BTC_SPOT_DEMO_GPT
 ## Operational notes
 
 - Dashboard/API access uses JWT authentication and a CSRF token. The localhost bind plus SSH tunnel protects the browser connection.
-- Market collection, demo order tracking, and dashboard data refresh run every 10 seconds by default. These frequent requests may encounter upstream API rate limits.
+- Market collection and dashboard data refresh run every 10 seconds by default; RSS news refresh runs every 120 seconds. Demo order tracking runs every 10 seconds by default. These requests may encounter upstream API rate limits.
 - The displayed realized P&L is an estimate from average entry/exit fill prices and does not subtract fees.
 - The dashboard summarizes closed-trade P&L for today, this Monday-starting week, this month, and all time using `DASHBOARD_TIMEZONE` (default `Asia/Kolkata`). INR equivalents use the latest published USD/INR reference rate.
 - RSS feed failures are recorded in each collection cycle; market collection continues on the next cycle.
