@@ -4,11 +4,11 @@ A single-process service for an Oracle VM. It continuously collects BTCUSDT Spot
 
 ## How the workflow works
 
-1. The service collects public Binance price, 24-hour stats, hourly candles, and headlines every two minutes by default. It writes full snapshots to UTC date-based JSONL files such as `data/agent_log_2026-12-10.jsonl`.
+1. The service collects public Binance price, 24-hour stats, hourly candles, and headlines every ten seconds by default. It writes full snapshots to UTC date-based JSONL files such as `data/agent_log_2026-12-10.jsonl`.
 2. Open the dashboard and select **Export 72h data**. The downloaded JSON includes current market/news plus hourly observations, deduplicated candles, and headlines for the trailing 72 hours.
 3. Open the custom GPT you create using `chatgpt/BTC_SPOT_DEMO_GPT.md`, attach the exported JSON, and review its LONG/HOLD analysis.
 4. Enter the reviewed entry, your investment amount in USDT (approximately USD), stop and take-profit into the dashboard. The app calculates BTC quantity from the budget and entry price, rounds it down to Binance's quantity step, validates a maximum 0.5% stop distance, submits a BTCUSDT Spot Demo limit buy, tracks fills, and submits a Binance OCO take-profit/stop exit after the entry fills.
-5. The order table refreshes from Binance Demo every 20 seconds. Local order records and dashboard summaries persist in `data/trades.sqlite3`.
+5. The order table refreshes from Binance Demo every ten seconds. The dashboard also fetches backend updates every ten seconds. Local order records and dashboard summaries persist in `data/trades.sqlite3`.
 
 The app never calls OpenAI. `OPENAI_API_KEY` is not required. The JSON export is uploaded by you to ChatGPT manually. The ChatGPT analysis instructions are in `chatgpt/BTC_SPOT_DEMO_GPT.md`.
 

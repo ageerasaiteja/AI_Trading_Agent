@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 
 @dataclass(frozen=True)
 class Settings:
-    poll_interval_seconds: int = 120
+    poll_interval_seconds: int = 10
     history_hours: int = 24
     news_limit: int = 20
     enable_openai: bool = False
@@ -19,7 +19,7 @@ class Settings:
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8000
     dashboard_timezone: str = "Asia/Kolkata"
-    trade_poll_seconds: int = 20
+    trade_poll_seconds: int = 10
     binance_demo_api_key: str = ""
     binance_demo_api_secret: str = ""
 
@@ -27,7 +27,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         load_dotenv()
         return cls(
-            poll_interval_seconds=max(60, int(os.getenv("POLL_INTERVAL_SECONDS", "120"))),
+            poll_interval_seconds=max(1, int(os.getenv("POLL_INTERVAL_SECONDS", "10"))),
             history_hours=max(1, min(168, int(os.getenv("HISTORY_HOURS", "24")))),
             news_limit=max(1, min(100, int(os.getenv("NEWS_LIMIT", "20")))),
             enable_openai=os.getenv("ENABLE_OPENAI", "false").strip().lower() in {"1", "true", "yes", "on"},
@@ -39,7 +39,7 @@ class Settings:
             dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=max(1, min(65535, int(os.getenv("DASHBOARD_PORT", "8000")))),
             dashboard_timezone=os.getenv("DASHBOARD_TIMEZONE", "Asia/Kolkata"),
-            trade_poll_seconds=max(5, int(os.getenv("TRADE_POLL_SECONDS", "20"))),
+            trade_poll_seconds=max(1, int(os.getenv("TRADE_POLL_SECONDS", "10"))),
             binance_demo_api_key=os.getenv("BINANCE_DEMO_API_KEY", ""),
             binance_demo_api_secret=os.getenv("BINANCE_DEMO_API_SECRET", ""),
         )
