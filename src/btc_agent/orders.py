@@ -82,10 +82,16 @@ def submit_demo_trade(settings: Settings, entry: str, investment_usdt: str, stop
             decimal_text(investment_d), decimal_text(stop_d), decimal_text(target_d),
         )
         order = client.place_limit_buy(settings.symbol, decimal_text(quantity_d), decimal_text(entry_d), entry_client_id)
+        executed_qty = Decimal(order.get("executedQty", "0"))
+        quote_qty = Decimal(order.get("cummulativeQuoteQty", "0"))
+        average_entry = quote_qty / executed_qty if executed_qty > 0 else None
         database.update_trade(
             settings.database_path, trade_id,
             entry_order_id=str(order.get("orderId", "")),
-            entry_status=order.get("status", "NEW"), last_error=None,
+            entry_status=order.get("status", "NEW"),
+            executed_qty=float(executed_qty), quote_qty=float(quote_qty),
+            average_entry=float(average_entry) if average_entry is not None else None,
+            last_error=None,
         )
         log.info(
             "Binance Demo entry response: trade_id=%s order_id=%s status=%s",
@@ -158,7 +164,8 @@ def sync_demo_trades(settings: Settings) -> None:
     for trade in database.active_trades(settings.database_path):
         trade_id = trade["trade_id"]
         status = trade["entry_status"]
-        if status in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
+        needs_fill_reconciliation = status == "FILLED" and float(trade.get("executed_qty") or 0) <= 0
+        if status in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"} or needs_fill_reconciliation:
             try:
                 order = client.get_order(settings.symbol, trade["entry_client_id"])
                 executed = Decimal(order.get("executedQty", "0"))

@@ -132,6 +132,14 @@ def _dashboard_data() -> dict:
     trades = database.list_trades(settings.database_path)
     pnl_periods = database.realized_pnl_periods(settings.database_path, settings.dashboard_timezone)
     active = [item for item in trades if not item.get("closed_at") and (item.get("entry_status") not in {"REJECTED", "CANCELED", "EXPIRED"} or float(item.get("executed_qty") or 0) > 0)]
+    open_positions = [item for item in trades if not item.get("closed_at") and float(item.get("executed_qty") or 0) > 0]
+    current_price = (latest.get("market") or {}).get("price")
+    unrealized_pnl = None
+    if current_price is not None:
+        unrealized_pnl = sum(
+            (float(current_price) - float(item.get("average_entry") or item["entry_price"])) * float(item["executed_qty"])
+            for item in open_positions
+        )
     return {
         "mode": "BINANCE SPOT DEMO ONLY",
         "market_data": latest.get("market"),
@@ -144,6 +152,8 @@ def _dashboard_data() -> dict:
         "pnl_periods": pnl_periods,
         "summary": {
             "trade_count": len(trades), "active_count": len(active),
+            "open_position_count": len(open_positions),
+            "unrealized_pnl_usdt": round(unrealized_pnl, 8) if unrealized_pnl is not None else None,
             "closed_count": pnl_periods["closed_count"], "wins": pnl_periods["wins"],
             "realized_demo_pnl_usdt": pnl_periods["total"],
         },
