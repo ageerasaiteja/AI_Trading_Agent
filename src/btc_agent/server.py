@@ -86,6 +86,38 @@ def _recent_history(force: bool = False) -> dict:
         return _history_cache["data"]
 
 
+def _compact_news(items: list[dict], excluded_urls: set[str] | None = None) -> list[dict]:
+    excluded_urls = excluded_urls or set()
+    compact = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict) or item.get("fetch_error") or not item.get("title"):
+            continue
+        url = item.get("url", "")
+        key = url or f"{item.get('source', '')}:{item.get('title', '')}"
+        if key in seen or url in excluded_urls:
+            continue
+        seen.add(key)
+        compact.append({name: item[name] for name in ("source", "title", "published", "url") if item.get(name)})
+    return compact
+
+
+def _compact_export_history(history: dict, current_news_urls: set[str]) -> dict:
+    candles = []
+    for candle in history.get("hourly_candles", []):
+        if not isinstance(candle, dict):
+            continue
+        compact = {name: candle[name] for name in ("open_time", "open", "high", "low", "close", "volume") if candle.get(name) is not None}
+        if compact:
+            candles.append(compact)
+    return {
+        "window_start": history.get("window_start"),
+        "window_end": history.get("window_end"),
+        "hourly_candles": candles,
+        "unique_news": _compact_news(history.get("unique_news", []), current_news_urls),
+    }
+
+
 def _dashboard_data() -> dict:
     latest = _latest_record() or {}
     trades = database.list_trades(settings.database_path)
@@ -151,13 +183,20 @@ def dashboard(_: str = Depends(require_auth)):
 def export_data(_: str = Depends(require_auth)):
     now = datetime.now(timezone.utc)
     latest = _latest_record() or {}
+    market = latest.get("market") or {}
+    current_news = _compact_news(latest.get("news", []))
+    current_news_urls = {item["url"] for item in current_news if item.get("url")}
+    current_market = {
+        "observed_at": latest.get("observed_at"),
+        **{name: market[name] for name in ("price", "price_change_24h_pct", "high_24h", "low_24h", "quote_volume_24h") if market.get(name) is not None},
+    }
     package = {
         "schema": "btc-chatgpt-analysis-v1",
         "exported_at": now.isoformat(),
         "symbol": settings.symbol,
-        "current_market": latest.get("market"),
-        "current_news": latest.get("news", []),
-        "last_3_days": _recent_history(force=True),
+        "current_market": current_market,
+        "current_news": current_news,
+        "last_3_days": _compact_export_history(_recent_history(force=True), current_news_urls),
     }
     filename = f"btc_analysis_{now:%Y-%m-%d}.json"
     return JSONResponse(
