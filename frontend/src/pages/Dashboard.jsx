@@ -54,7 +54,7 @@ function Dashboard() {
           <label className="confirm-row"><input type="checkbox" checked={form.confirm} onChange={(e) => updateField('confirm', e.target.checked)} required/><span>I reviewed these values and confirm this order is for Binance Spot Demo (virtual funds).</span></label><div className="submit-row"><button className="button primary full" type="submit" disabled={!configured || !stopValid || !form.confirm || submitting}>{submitting ? 'Submitting…' : 'Place demo limit buy'}</button><span className="form-message" role="status">{formMessage}</span></div>
         </form><p className="muted trade-help">Enter your budget in USDT (close to USD value). BTC quantity is calculated from your budget and entry price, then rounded down to Binance's quantity step. The entry is a limit buy. After it fills, the app places a Binance OCO take-profit and stop-loss exit.</p>
       </section></section>
-      <TradeHistory trades={data?.trades || []} refresh={refresh} currentPrice={market.price} usdInrRate={usdInrRate}/><NewsPanel items={data?.news || []}/><footer className="footer">Demo only · No live Binance order endpoint is configured · ChatGPT export is manual</footer>
+      <TradeHistory trades={data?.trades || []} refresh={refresh}/><NewsPanel items={data?.news || []}/><footer className="footer">Demo only · No live Binance order endpoint is configured · ChatGPT export is manual</footer>
     </main></>;
 }
 
