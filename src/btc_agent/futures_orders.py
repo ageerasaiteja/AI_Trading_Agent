@@ -11,6 +11,7 @@ from .config import Settings
 
 log = logging.getLogger("btc_agent.futures_orders")
 _submit_lock = threading.Lock()
+_sync_lock = threading.Lock()
 FINAL_ENTRY = {"FILLED", "CANCELED", "EXPIRED", "REJECTED"}
 
 
@@ -47,11 +48,14 @@ def _flat_account(client: BinanceFuturesDemoClient, symbol: str) -> None:
         raise ValueError("BTCUSDT Futures Demo already has open orders; clear or reconcile them before submitting another")
 
 
-def submit_futures_demo_trade(settings: Settings, direction: str, entry: str, investment_usdt: str, stop: str, target: str) -> dict:
+def submit_futures_demo_trade(settings: Settings, direction: str, entry: str, investment_usdt: str,
+                              stop: str, target: str, entry_expiry_minutes: int = 60) -> dict:
     if settings.symbol != "BTCUSDT":
         raise ValueError("This demo UI only permits BTCUSDT Futures")
     if direction not in {"LONG", "SHORT"}:
         raise ValueError("Direction must be LONG or SHORT")
+    if not 15 <= entry_expiry_minutes <= 1440:
+        raise ValueError("Entry expiry must be between 15 minutes and 24 hours")
     with _submit_lock:
         active = [row for row in database.active_trades(settings.database_path) if row.get("market_type") == "FUTURES"]
         if active:
@@ -93,6 +97,10 @@ def submit_futures_demo_trade(settings: Settings, direction: str, entry: str, in
 
         trade_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat()
+        # Binance GTD requires at least 10 minutes lead time and a whole-second
+        # timestamp. Round up so request latency cannot shorten the chosen TTL.
+        expiry_ms = ((client.server_time_ms() + entry_expiry_minutes * 60_000 + 999) // 1000) * 1000
+        expiry_iso = datetime.fromtimestamp(expiry_ms / 1000, timezone.utc).isoformat()
         entry_id = f"BTCFEN_{trade_id[:24]}"
         stop_client_id = f"BTCFSL_{trade_id[:20]}"
         target_client_id = f"BTCFTP_{trade_id[:20]}"
@@ -104,17 +112,21 @@ def submit_futures_demo_trade(settings: Settings, direction: str, entry: str, in
             "entry_price": float(entry_d), "stop_loss_price": float(stop_d),
             "take_profit_price": float(target_d), "stop_loss_pct": float(loss_pct),
             "entry_client_id": entry_id, "entry_order_id": None, "entry_status": "SUBMITTING",
+            "entry_expires_at": expiry_iso,
             "executed_qty": 0.0, "quote_qty": 0.0, "average_entry": None,
             "protection_status": "NOT_SUBMITTED", "protect_client_id": stop_client_id,
             "protect_order_list_id": None, "futures_stop_algo_id": None,
             "futures_target_algo_id": None, "exit_status": None, "exit_price": None,
             "realized_pnl": None, "closed_at": None, "last_error": None,
         })
+        entry_accepted = False
         try:
             log.info("Submitting Futures Demo %s limit entry: trade_id=%s symbol=%s quantity=%s notional=%s USDT entry=%s leverage=1 margin=ISOLATED position_side=%s",
                      direction, trade_id[:8], settings.symbol, decimal_text(qty), decimal_text(investment), decimal_text(entry_d), position_side)
+            log.info("Futures Demo entry expiry: trade_id=%s good_till_date=%s", trade_id[:8], expiry_iso)
             order = client.place_limit_entry(settings.symbol, entry_side, position_side,
-                                             decimal_text(qty), decimal_text(entry_d), entry_id)
+                                             decimal_text(qty), decimal_text(entry_d), entry_id, expiry_ms)
+            entry_accepted = True
             executed = Decimal(order.get("executedQty", "0"))
             quote = Decimal(order.get("cumQuote", "0"))
             average = quote / executed if executed else None
@@ -123,9 +135,24 @@ def submit_futures_demo_trade(settings: Settings, direction: str, entry: str, in
                 executed_qty=float(executed), quote_qty=float(quote),
                 average_entry=float(average) if average is not None else None, last_error=None)
             log.info("Futures Demo entry response: trade_id=%s order_id=%s status=%s", trade_id[:8], order.get("orderId"), order.get("status", "NEW"))
+            with _sync_lock:
+                if order.get("status") == "PARTIALLY_FILLED":
+                    # Protect any acquired position immediately; cancel its remainder.
+                    order = client.cancel_order(settings.symbol, entry_id)
+                    executed = Decimal(order.get("executedQty", str(executed)))
+                    quote = Decimal(order.get("cumQuote", str(quote)))
+                    average = quote / executed if executed else None
+                    database.update_trade(settings.database_path, trade_id, entry_status=order.get("status", "CANCELED"),
+                        executed_qty=float(executed), quote_qty=float(quote),
+                        average_entry=float(average) if average is not None else None)
+                trade = database.get_trade(settings.database_path, trade_id)
+                if (trade and Decimal(str(trade.get("executed_qty") or 0)) > 0
+                        and trade.get("entry_status") in FINAL_ENTRY
+                        and trade.get("protection_status") in {"NOT_SUBMITTED", "SUBMITTING", "UNKNOWN"}):
+                    _ensure_protection(settings, trade, client)
         except BinanceFuturesError as exc:
             log.error("Futures Demo entry submission failed: trade_id=%s error=%s", trade_id[:8], exc)
-            if exc.status is not None and 400 <= exc.status < 500:
+            if not entry_accepted and exc.status is not None and 400 <= exc.status < 500:
                 database.update_trade(settings.database_path, trade_id, entry_status="REJECTED", last_error=str(exc))
             else:
                 try:
@@ -219,6 +246,71 @@ def _close_trade(settings: Settings, trade: dict, client: BinanceFuturesDemoClie
 
 
 def sync_futures_demo_trades(settings: Settings) -> None:
+    # WebSocket events and the REST safety poll can arrive together. Serialize
+    # reconciliation so they cannot race to place duplicate protective orders.
+    if not _sync_lock.acquire(blocking=False):
+        return
+    try:
+        _sync_futures_demo_trades(settings)
+    finally:
+        _sync_lock.release()
+
+
+def handle_futures_order_update(settings: Settings, order_update: dict) -> None:
+    """Use the stream fill payload directly to protect an entry without polling delay."""
+    if not settings.binance_futures_demo_api_key or not settings.binance_futures_demo_api_secret:
+        return
+    with _sync_lock:
+        client_order_id = order_update.get("c")
+        trade = next((row for row in database.active_trades(settings.database_path)
+                      if row.get("market_type") == "FUTURES"
+                      and row.get("entry_client_id") == client_order_id), None)
+        if not trade:
+            # This may be an exit fill. Run the same REST reconciliation used
+            # by the backup poll so the sibling exit can be canceled and P&L saved.
+            _sync_futures_demo_trades(settings)
+            return
+
+        status = order_update.get("X", trade.get("entry_status", "UNKNOWN"))
+        executed = Decimal(str(order_update.get("z", trade.get("executed_qty") or 0)))
+        average_text = order_update.get("ap")
+        average = Decimal(str(average_text)) if average_text and Decimal(str(average_text)) > 0 else None
+        quote = average * executed if average is not None else Decimal(str(trade.get("quote_qty") or 0))
+
+        if status == "PARTIALLY_FILLED":
+            # Stop further entry fills first, then protect the quantity Binance
+            # confirms was acquired. If cancellation is uncertain, REST retries.
+            try:
+                canceled = client.cancel_order(settings.symbol, trade["entry_client_id"])
+                status = canceled.get("status", "CANCELED")
+                executed = Decimal(canceled.get("executedQty", str(executed)))
+                quote = Decimal(canceled.get("cumQuote", str(quote)))
+                canceled_average = quote / executed if executed else None
+                if canceled_average is not None:
+                    average = canceled_average
+            except Exception as exc:
+                database.update_trade(settings.database_path, trade["trade_id"],
+                    entry_status=status, executed_qty=float(executed), quote_qty=float(quote),
+                    average_entry=float(average) if average is not None else None,
+                    last_error=f"WebSocket partial-fill remainder cancellation: {exc}")
+                log.exception("Could not cancel partially filled entry remainder: trade_id=%s", trade["trade_id"][:8])
+                _sync_futures_demo_trades(settings)
+                return
+
+        database.update_trade(settings.database_path, trade["trade_id"],
+            entry_status=status, executed_qty=float(executed), quote_qty=float(quote),
+            average_entry=float(average) if average is not None else None, last_error=None)
+        trade = database.get_trade(settings.database_path, trade["trade_id"]) or trade
+        if executed > 0 and status in FINAL_ENTRY and trade.get("protection_status") in {
+            "NOT_SUBMITTED", "SUBMITTING", "UNKNOWN"
+        }:
+            log.info("WebSocket confirmed Futures Demo entry fill; submitting protection immediately: trade_id=%s status=%s",
+                     trade["trade_id"][:8], status)
+            _ensure_protection(settings, trade, client)
+        _sync_futures_demo_trades(settings)
+
+
+def _sync_futures_demo_trades(settings: Settings) -> None:
     if not settings.binance_futures_demo_api_key or not settings.binance_futures_demo_api_secret:
         return
     client = _client(settings)

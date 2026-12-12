@@ -14,3 +14,12 @@
 /* Match the existing dark trade form controls. */
 .field select{width:100%;min-width:0;min-height:44px;padding:10px 11px;border:1px solid #344258;border-radius:9px;background:#0c1420;color:var(--text);font-size:15px}
 .field select:focus{border-color:var(--blue);outline:none;box-shadow:0 0 0 2px #73a7ff22}
+.direction-tabs{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:5px;border:1px solid var(--line);border-radius:12px;background:#0c1420}
+.direction-tab{display:flex;min-height:54px;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
+.direction-tab strong{font-size:13px;letter-spacing:.06em}
+.direction-tab span{font-size:10px}
+.direction-tab.selected.long{border-color:#28634e;background:#17362f;color:var(--green)}
+.direction-tab.selected.short{border-color:#743443;background:#3d2029;color:var(--red)}
+.direction-tab:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.trade-fields{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+@media(max-width:640px){.trade-fields{grid-template-columns:minmax(0,1fr)}.trade-fields>*{grid-column:1}}

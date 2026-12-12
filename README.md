@@ -8,7 +8,9 @@ A single-process BTCUSDT market and news monitor with a password-protected React
 2. Export **72h data**, attach the JSON to the custom GPT instructions in `chatgpt/BTC_SPOT_DEMO_GPT.md`, and review its suggested direction and levels.
 3. Choose LONG or SHORT, enter the USDT position notional, entry, stop and target. Quantity is calculated from notional and entry then rounded down to Binance's Futures quantity increment.
 4. The service respects the account's existing One-way or Hedge position mode, sets BTCUSDT to isolated margin and 1× leverage before a new entry, and permits only one BTCUSDT position/order set at a time. It refuses to submit if Binance reports an existing BTCUSDT position or open order.
-5. After an entry fills, the tracker places separate mark-price `STOP_MARKET` and `TAKE_PROFIT_MARKET` close-position algo orders. It reconciles fills and records estimated gross realized P&L in SQLite. Dashboard polling and order tracking run every ten seconds by default.
+5. Each limit entry is sent with Binance GTD expiry (15 minutes, 1 hour, 4 hours, or 24 hours; 1 hour by default). If partially filled, the app cancels the remainder and protects the acquired position. It uses the Futures user-data WebSocket for prompt order updates and reconciles state through REST every two seconds as a backup. After a fill, it places separate mark-price `STOP_MARKET` and `TAKE_PROFIT_MARKET` close-position algo orders; SQLite stores their IDs and estimated gross realized P&L.
+
+The app's stop and target are separate conditional orders, not an exchange-linked OTOCO pair. The app cancels the sibling when it confirms an exit; this relies on the app's WebSocket or REST reconciliation running. Binance documents a combined TP/SL strategy in its Futures interface, but the public USDⓈ-M Futures API used here documents separate entry and algo-order endpoints.
 
 The entered USDT value is position notional. At 1×, initial margin is approximately equal to that notional plus fees. Futures still has funding fees and liquidation risk, even at 1×. A stop is a trigger, not a guaranteed exit price; actual fills can be worse. The 0.5% rule limits the trigger distance from entry, not the maximum realized loss.
 
@@ -72,7 +74,8 @@ The build writes the self-contained dashboard and login pages to `src/btc_agent/
 ## Operational limitations
 
 - Public market monitoring uses Binance USDⓈ-M futures price, mark price, funding rate and candles. Order/account APIs use the Futures Demo environment.
-- Entry is a limit order. Protection is submitted after a fill is detected by the tracker, so fast price movement before that poll can leave a brief unprotected window.
+- The user-data WebSocket reconnects with backoff, renews its listen key, and reconciles through REST on each reconnect. Binance closes a stream connection after 24 hours, so scheduled reconnection is expected. REST polling remains active every two seconds as a fallback.
+- Entry is a limit order. Protection is submitted after a fill is detected; even with WebSocket notifications there can be a brief unprotected interval while the app reacts and Binance accepts the protective orders.
 - The app calculates gross P&L from average fills and does not subtract commissions, funding, or slippage.
 - If a stop or target cannot be submitted, the dashboard reports an error for that trade. Check Binance Futures Demo and protect/close the position manually before retrying.
 - Keep `data/trades.sqlite3`; deleting it while any order is open loses the app's order identifiers and reconciliation state.

@@ -37,6 +37,12 @@ class BinanceFuturesDemoClient:
         self._last_time_sync = time.monotonic()
         log.info("Synchronized Binance Futures Demo clock (offset %+d ms)", self._time_offset_ms)
 
+    def server_time_ms(self) -> int:
+        """Return Binance-aligned epoch milliseconds, syncing before use if needed."""
+        if self._time_offset_ms is None or time.monotonic() - self._last_time_sync >= 300:
+            self._sync_server_time()
+        return int(time.time() * 1000) + (self._time_offset_ms or 0)
+
     def request(self, method: str, path: str, params: dict | None = None, signed: bool = True):
         if signed and (self._time_offset_ms is None or time.monotonic() - self._last_time_sync >= 300):
             self._sync_server_time()
@@ -102,10 +108,22 @@ class BinanceFuturesDemoClient:
     def open_algo_orders(self, symbol: str) -> list[dict]:
         return self.request("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
 
-    def place_limit_entry(self, symbol: str, side: str, position_side: str, quantity: str, price: str, client_id: str):
+    def create_user_data_listen_key(self) -> str:
+        response = self.request("POST", "/fapi/v1/listenKey", signed=False)
+        listen_key = response.get("listenKey")
+        if not listen_key:
+            raise BinanceFuturesError("Binance Futures Demo did not return a user-data listen key")
+        return str(listen_key)
+
+    def keepalive_user_data_listen_key(self) -> None:
+        self.request("PUT", "/fapi/v1/listenKey", signed=False)
+
+    def place_limit_entry(self, symbol: str, side: str, position_side: str, quantity: str, price: str,
+                          client_id: str, good_till_date_ms: int):
         return self.request("POST", "/fapi/v1/order", {
             "symbol": symbol, "side": side, "positionSide": position_side, "type": "LIMIT",
-            "timeInForce": "GTC", "quantity": quantity, "price": price,
+            "timeInForce": "GTD", "goodTillDate": good_till_date_ms,
+            "quantity": quantity, "price": price,
             "newClientOrderId": client_id, "newOrderRespType": "RESULT",
         })
 

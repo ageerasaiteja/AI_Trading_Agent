@@ -23,6 +23,7 @@ from .history import daily_log_path, load_recent_history
 from .main import collector_loop
 from .orders import sync_demo_trades
 from .futures_orders import submit_futures_demo_trade, sync_futures_demo_trades
+from .futures_stream import futures_user_stream_loop
 from .binance_futures_demo import BinanceFuturesDemoClient, BinanceFuturesError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -46,6 +47,7 @@ class TradeRequest(BaseModel):
     investment_usdt: str = Field(min_length=1, max_length=32)
     stop_loss_price: str = Field(min_length=1, max_length=32)
     take_profit_price: str = Field(min_length=1, max_length=32)
+    entry_expiry_minutes: int = Field(default=60, ge=15, le=1440)
 
 
 _login_attempts: dict[str, deque[float]] = defaultdict(deque)
@@ -192,6 +194,8 @@ def _dashboard_data() -> dict:
         "collection_error": latest.get("error"),
         "history": _recent_history(),
         "demo_api_configured": bool(settings.binance_futures_demo_api_key and settings.binance_futures_demo_api_secret),
+        "order_stream": dict(getattr(app.state, "order_stream_status", {"state": "starting"})),
+        "trade_poll_seconds": settings.trade_poll_seconds,
         "trades": trades,
         "pnl_periods": pnl_periods,
         "summary": {
@@ -207,16 +211,24 @@ def _dashboard_data() -> dict:
 @app.on_event("startup")
 async def startup() -> None:
     database.init_db(settings.database_path)
+    app.state.order_stream_status = {"state": "starting", "reconnects": 0, "last_event_at": None}
     app.state.collect_task = asyncio.create_task(collector_loop(settings))
     app.state.trade_task = asyncio.create_task(_trade_tracker_loop())
+    app.state.order_stream_task = asyncio.create_task(
+        futures_user_stream_loop(settings, app.state.order_stream_status)
+    )
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
-    for name in ("collect_task", "trade_task"):
+    tasks = []
+    for name in ("collect_task", "trade_task", "order_stream_task"):
         task = getattr(app.state, name, None)
         if task:
             task.cancel()
+            tasks.append(task)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _trade_tracker_loop() -> None:
@@ -346,7 +358,7 @@ def create_demo_trade(body: TradeRequest, _: str = Depends(require_auth)):
         if stop_pct > Decimal("0.5"):
             raise ValueError("Stop loss distance must be no more than 0.5% from entry")
         result = submit_futures_demo_trade(settings, body.direction, body.entry_price, body.investment_usdt,
-                                           body.stop_loss_price, body.take_profit_price)
+                                           body.stop_loss_price, body.take_profit_price, body.entry_expiry_minutes)
         return {"trade": result, "mode": "BINANCE USDⓈ-M FUTURES DEMO · ISOLATED · 1×"}
     except (InvalidOperation, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

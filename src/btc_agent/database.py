@@ -8,7 +8,7 @@ TRADE_FIELDS = {
     "entry_order_id", "entry_status", "executed_qty", "quote_qty", "average_entry",
     "protection_status", "protect_order_list_id", "exit_status", "exit_price",
     "realized_pnl", "closed_at", "last_error",
-    "market_type", "futures_stop_algo_id", "futures_target_algo_id", "futures_position_side",
+    "market_type", "futures_stop_algo_id", "futures_target_algo_id", "futures_position_side", "entry_expires_at",
 }
 
 
@@ -40,7 +40,8 @@ def init_db(path: str) -> None:
         for name, declaration in (("market_type", "TEXT NOT NULL DEFAULT 'SPOT'"),
                                   ("futures_stop_algo_id", "TEXT"),
                                   ("futures_target_algo_id", "TEXT"),
-                                  ("futures_position_side", "TEXT")):
+                                  ("futures_position_side", "TEXT"),
+                                  ("entry_expires_at", "TEXT")):
             if name not in columns:
                 db.execute(f"ALTER TABLE demo_trades ADD COLUMN {name} {declaration}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_demo_trades_updated ON demo_trades(updated_at)")

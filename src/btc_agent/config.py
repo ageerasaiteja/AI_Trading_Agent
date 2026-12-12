@@ -22,7 +22,7 @@ class Settings:
     dashboard_host: str = "127.0.0.1"
     dashboard_port: int = 8000
     dashboard_timezone: str = "Asia/Kolkata"
-    trade_poll_seconds: int = 10
+    trade_poll_seconds: int = 2
     binance_demo_api_key: str = ""
     binance_demo_api_secret: str = ""
     binance_futures_demo_api_key: str = ""
@@ -49,7 +49,7 @@ class Settings:
             dashboard_host=os.getenv("DASHBOARD_HOST", "127.0.0.1"),
             dashboard_port=max(1, min(65535, int(os.getenv("DASHBOARD_PORT", "8000")))),
             dashboard_timezone=os.getenv("DASHBOARD_TIMEZONE", "Asia/Kolkata"),
-            trade_poll_seconds=max(1, int(os.getenv("TRADE_POLL_SECONDS", "10"))),
+            trade_poll_seconds=max(1, int(os.getenv("TRADE_POLL_SECONDS", "2"))),
             binance_demo_api_key=os.getenv("BINANCE_DEMO_API_KEY", ""),
             binance_demo_api_secret=os.getenv("BINANCE_DEMO_API_SECRET", ""),
             binance_futures_demo_api_key=os.getenv("BINANCE_FUTURES_DEMO_API_KEY", ""),
