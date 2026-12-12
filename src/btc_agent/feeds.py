@@ -41,18 +41,23 @@ def _get_json(url: str):
 
 
 def fetch_market(settings: Settings) -> dict:
-    """Fetch current BTC/USDT quote, 24h stats, and recent hourly candles."""
+    """Fetch USDⓈ-M BTCUSDT ticker, mark/funding data, and hourly candles."""
     base = settings.binance_base_url.rstrip("/")
     query = urllib.parse.urlencode({"symbol": settings.symbol})
-    price = _get_json(f"{base}/api/v3/ticker/price?{query}")
-    ticker = _get_json(f"{base}/api/v3/ticker/24hr?{query}")
+    price = _get_json(f"{base}/fapi/v1/ticker/price?{query}")
+    ticker = _get_json(f"{base}/fapi/v1/ticker/24hr?{query}")
+    mark = _get_json(f"{base}/fapi/v1/premiumIndex?{query}")
     candle_query = urllib.parse.urlencode({
         "symbol": settings.symbol, "interval": "1h", "limit": settings.history_hours
     })
-    candles = _get_json(f"{base}/api/v3/klines?{candle_query}")
+    candles = _get_json(f"{base}/fapi/v1/klines?{candle_query}")
     return {
         "symbol": settings.symbol,
         "price": float(price["price"]),
+        "mark_price": float(mark["markPrice"]),
+        "index_price": float(mark["indexPrice"]),
+        "funding_rate": float(mark["lastFundingRate"]),
+        "next_funding_time": datetime.fromtimestamp(mark["nextFundingTime"] / 1000, timezone.utc).isoformat(),
         "price_change_24h_pct": float(ticker["priceChangePercent"]),
         "high_24h": float(ticker["highPrice"]),
         "low_24h": float(ticker["lowPrice"]),

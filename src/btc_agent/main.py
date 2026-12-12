@@ -32,8 +32,10 @@ def run_once(settings: Settings, news_snapshot: list[dict] | None = None) -> dic
         log.info("Collecting %s market data from Binance", settings.symbol)
         record["market"] = fetch_market(settings)
         log.info(
-            "Market data collected: price=%s, 24h change=%+.2f%%, candles=%d",
+            "Futures market data collected: price=%s mark=%s funding=%+.5f%%, 24h change=%+.2f%%, candles=%d",
             record["market"]["price"],
+            record["market"]["mark_price"],
+            record["market"]["funding_rate"] * 100,
             record["market"]["price_change_24h_pct"],
             len(record["market"]["candles_1h"]),
         )

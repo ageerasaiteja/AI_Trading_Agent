@@ -1,5 +1,5 @@
 [Unit]
-Description=BTC market collector and Binance Spot Demo dashboard
+Description=BTC market collector and Binance Futures Demo dashboard
 After=network-online.target
 Wants=network-online.target
 

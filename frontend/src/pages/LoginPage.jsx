@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { errorMessage } from '../lib/formatters.js';
+import { errorMessage, getCsrf } from '../lib/formatters.js';
 
 function LoginPage() {
   const [username, setUsername] = useState('');
@@ -9,7 +9,7 @@ function LoginPage() {
   async function submit(event) {
     event.preventDefault(); setError(''); setBusy(true);
     try {
-      const response = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
+      const response = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() }, body: JSON.stringify({ username, password }) });
       if (!response.ok) throw new Error(await errorMessage(response));
       window.location.assign('/');
     } catch (err) { setError(err.message); setBusy(false); }

@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-import hashlib
 import os
 from dotenv import load_dotenv
 
@@ -12,7 +11,7 @@ class Settings:
     news_limit: int = 20
     enable_openai: bool = False
     symbol: str = "BTCUSDT"
-    binance_base_url: str = "https://data-api.binance.vision"
+    binance_base_url: str = "https://fapi.binance.com"
     openai_model: str = "gpt-5-mini"
     output_path: str = "data/agent_log.jsonl"
     database_path: str = "data/trades.sqlite3"
@@ -26,14 +25,14 @@ class Settings:
     trade_poll_seconds: int = 10
     binance_demo_api_key: str = ""
     binance_demo_api_secret: str = ""
+    binance_futures_demo_api_key: str = ""
+    binance_futures_demo_api_secret: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
         dashboard_password = os.getenv("DASHBOARD_PASSWORD", "")
         jwt_secret = os.getenv("JWT_SECRET", "").strip()
-        if not jwt_secret and dashboard_password:
-            jwt_secret = hashlib.sha256(("btc-agent-jwt-v1:" + dashboard_password).encode("utf-8")).hexdigest()
         return cls(
             poll_interval_seconds=max(1, int(os.getenv("POLL_INTERVAL_SECONDS", "10"))),
             news_poll_interval_seconds=max(1, int(os.getenv("NEWS_POLL_INTERVAL_SECONDS", "120"))),
@@ -53,4 +52,6 @@ class Settings:
             trade_poll_seconds=max(1, int(os.getenv("TRADE_POLL_SECONDS", "10"))),
             binance_demo_api_key=os.getenv("BINANCE_DEMO_API_KEY", ""),
             binance_demo_api_secret=os.getenv("BINANCE_DEMO_API_SECRET", ""),
+            binance_futures_demo_api_key=os.getenv("BINANCE_FUTURES_DEMO_API_KEY", ""),
+            binance_futures_demo_api_secret=os.getenv("BINANCE_FUTURES_DEMO_API_SECRET", ""),
         )
