@@ -14,6 +14,43 @@
 @media(max-width:900px){.pnl-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.pnl-grid{grid-template-columns:1fr 1fr;gap:8px}.pnl-tile{padding:12px}.pnl-inr{font-size:18px}.pnl-usdt{font-size:11px}}
 </style>
+<style>
+@media(max-width:560px){
+  body{overflow-x:hidden;font-size:14px}
+  header{position:relative;flex-direction:column;align-items:stretch;gap:12px;padding:13px 14px}
+  .brand{min-width:0;gap:10px}.brand h1{font-size:18px}.brand .small{font-size:11px}
+  header .toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  header .pill{grid-column:1/-1;justify-self:start;font-size:10px}
+  header .toolbar .button{min-height:42px;padding:9px 11px;text-align:center}
+  .wrap{width:100%;margin:12px auto;padding:0 12px}
+  .grid{gap:10px}.cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-bottom:10px}
+  .cards .panel{min-width:0;padding:12px;border-radius:12px}.label{font-size:10px;letter-spacing:.06em}
+  .value{font-size:clamp(18px,5.5vw,23px);overflow-wrap:anywhere}.sub,.small{font-size:11px;line-height:1.45}
+  .panel{min-width:0;padding:14px;border-radius:13px}.row{grid-template-columns:minmax(0,1fr);gap:10px;margin-bottom:10px}
+  .section-head{gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+  .section-head h2{font-size:15px}.chart-controls{margin-left:auto;flex-wrap:wrap}.chart-return{font-size:11px}
+  .chart-wrap{margin:2px -2px}.chart{width:100%;aspect-ratio:1.45}
+  .pnl-panel{margin-bottom:10px}.pnl-panel>.section-head{align-items:flex-start}.pnl-panel>.section-head>.small{width:100%;text-align:left}
+  .pnl-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.pnl-tile{min-width:0;padding:10px;border-radius:10px}
+  .pnl-period{font-size:10px}.pnl-inr{font-size:clamp(14px,4.2vw,18px);white-space:normal;overflow-wrap:anywhere}.pnl-usdt{font-size:10px;white-space:normal;overflow-wrap:anywhere}.pnl-meta{font-size:10px}
+  .formgrid{grid-template-columns:minmax(0,1fr);gap:11px}.wide{grid-column:1}.field label{font-size:12px}.field input{min-height:46px;font-size:16px}
+  .hint{font-size:12px;line-height:1.45}.check{font-size:12px}.check input{width:18px;height:18px;flex:0 0 auto}
+  .button{min-height:42px}.wide>button{width:100%;min-height:46px}.wide #formmsg{display:block;margin:7px 0 0!important}
+  .tablewrap{overflow:visible}
+  #trades,#news{display:grid;gap:10px}
+  #trades thead,#news thead{display:none}
+  #trades tr,#news tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid var(--line);border-radius:11px;background:#0d1420;overflow:hidden}
+  #trades td,#news td{display:flex;min-width:0;max-width:none;flex-direction:column;justify-content:flex-start;gap:4px;white-space:normal;overflow-wrap:anywhere;text-overflow:clip;padding:9px 10px;border-bottom:1px solid #273348;font-size:12px}
+  #trades td::before,#news td::before{color:var(--muted);font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+  #trades td:nth-child(1)::before{content:'Created'}#trades td:nth-child(2)::before{content:'Average fill / limit'}#trades td:nth-child(3)::before{content:'Budget'}#trades td:nth-child(4)::before{content:'Stop loss'}#trades td:nth-child(5)::before{content:'Take profit'}#trades td:nth-child(6)::before{content:'Quantity'}#trades td:nth-child(7)::before{content:'Entry status'}#trades td:nth-child(8)::before{content:'Exit protection'}#trades td:nth-child(9)::before{content:'Exit / realized P&L'}#trades td:nth-child(10)::before{content:'Action'}
+  #trades td:nth-child(8),#trades td:nth-child(9),#trades td:nth-child(10){grid-column:1/-1}
+  #trades td.empty,#news td.empty{display:block;grid-column:1/-1;text-align:center;padding:18px}
+  #trades td.empty::before,#news td.empty::before{content:none}
+  #news tr{grid-template-columns:minmax(0,1fr)}#news td:nth-child(1)::before{content:'Source'}#news td:nth-child(2)::before{content:'Headline'}#news td:nth-child(3)::before{content:'Published'}#news td:nth-child(2) a{overflow-wrap:anywhere;line-height:1.4}
+  footer{padding:20px 4px;font-size:11px}
+}
+@media(max-width:370px){.cards{grid-template-columns:minmax(0,1fr)}.chart-controls{width:100%;margin-left:0}.pnl-grid{grid-template-columns:minmax(0,1fr)}}
+</style>
 </head>
 <body>
 <header><div class="brand"><div class="coin">₿</div><div><h1>BTC Demo Desk</h1><div class="small">Market monitor · manual trade review</div></div></div><div class="toolbar"><span class="pill">BINANCE SPOT DEMO</span><a class="button primary" href="/api/export">Export 72h data</a><button id="logout" class="button" type="button">Sign out</button></div></header>
