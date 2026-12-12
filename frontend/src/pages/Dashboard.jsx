@@ -1,0 +1,61 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import Chart from '../components/Chart.jsx';
+import Metric from '../components/Metric.jsx';
+import NewsPanel from '../components/NewsPanel.jsx';
+import PnlPanel from '../components/PnlPanel.jsx';
+import TradeHistory from '../components/TradeHistory.jsx';
+import { fmtTime, getCsrf, inr, usd } from '../lib/formatters.js';
+
+function Dashboard() {
+  const [data, setData] = useState(null), [loadError, setLoadError] = useState('');
+  const [form, setForm] = useState({ entry: '', amount: '', stop: '', target: '', confirm: false });
+  const [formMessage, setFormMessage] = useState(''), [submitting, setSubmitting] = useState(false);
+  const [usdInrRate, setUsdInrRate] = useState(null), [usdInrDate, setUsdInrDate] = useState(null);
+  const refresh = useCallback(async () => {
+    try { const response = await fetch('/api/dashboard', { cache: 'no-store' }); if (response.status === 401) { window.location.assign('/login'); return; } if (!response.ok) throw new Error(await response.text()); setData(await response.json()); setLoadError(''); }
+    catch (err) { setLoadError(`Dashboard refresh failed: ${err.message}`); }
+  }, []);
+  const refreshFxRate = useCallback(async () => {
+    try { const response = await fetch('https://open-rates.currencyfreaks.com/rates?base=USD', { cache: 'no-store' }); if (!response.ok) throw new Error(`HTTP ${response.status}`); const body = await response.json(), rate = Number(body.rates?.INR); if (!Number.isFinite(rate) || rate <= 0) throw new Error('INR rate missing'); setUsdInrRate(rate); setUsdInrDate(body.date || 'date unavailable'); }
+    catch { setUsdInrRate(null); setUsdInrDate(null); }
+  }, []);
+  useEffect(() => { refresh(); refreshFxRate(); const dashboardTimer = window.setInterval(refresh, 10000), fxTimer = window.setInterval(refreshFxRate, 6 * 60 * 60 * 1000); return () => { window.clearInterval(dashboardTimer); window.clearInterval(fxTimer); }; }, [refresh, refreshFxRate]);
+
+  const market = data?.market_data || {}, summary = data?.summary || {}, configured = Boolean(data?.demo_api_configured);
+  const entry = Number(form.entry), amount = Number(form.amount), stop = Number(form.stop), target = Number(form.target), estimatedQty = entry > 0 && amount > 0 ? amount / entry : 0;
+  let stopDistance = null; if (entry > 0 && stop > 0 && stop < entry) stopDistance = (entry - stop) / entry * 100;
+  const stopValid = stopDistance != null && stopDistance <= 0.5 + 1e-12;
+  const riskMessage = stopDistance == null ? 'Stop must be below entry; maximum distance is 0.5%.' : `Stop distance: ${stopDistance.toFixed(6)}% (maximum 0.500000%)`;
+  const estimate = useMemo(() => { if (!(estimatedQty > 0 && stop > 0 && target > entry && stop < entry)) return null; return { loss: estimatedQty * (entry - stop), profit: estimatedQty * (target - entry) }; }, [estimatedQty, stop, target, entry]);
+  async function logout() { try { await fetch('/api/logout', { method: 'POST', headers: { 'X-CSRF-Token': getCsrf() } }); } finally { window.location.assign('/login'); } }
+  function updateField(name, value) { if (['entry', 'stop', 'target'].includes(name)) value = value.replace(/,/g, ''); setForm((previous) => ({ ...previous, [name]: value })); }
+  async function submitTrade(event) {
+    event.preventDefault(); setSubmitting(true); setFormMessage('Submitting to Binance Demo…');
+    try {
+      const response = await fetch('/api/trades', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() }, body: JSON.stringify({ entry_price: form.entry, investment_usdt: form.amount, stop_loss_price: form.stop, take_profit_price: form.target }) });
+      if (response.status === 401) { window.location.assign('/login'); return; }
+      const body = await response.json(); if (!response.ok) throw new Error(body.detail || 'Order rejected');
+      setFormMessage(`Demo entry status: ${body.trade.entry_status}`); setForm({ entry: '', amount: '', stop: '', target: '', confirm: false }); await refresh();
+    } catch (err) { setFormMessage(err.message); } finally { setSubmitting(false); refresh(); }
+  }
+  const inrOutcome = (value) => usdInrRate == null ? `$${usd(value)} / INR rate loading` : `$${usd(value)} / ${inr(value * usdInrRate)}`;
+  const openPnl = summary.unrealized_pnl_usdt;
+
+  return <><header className="topbar"><div className="brand"><div className="coin">₿</div><div><h1>BTC Demo Desk</h1><div className="muted">Market monitor · manual trade review</div></div></div><div className="toolbar"><span className="mode-pill">BINANCE SPOT DEMO</span><a className="button primary" href="/api/export">Export 72h data</a><button className="button" onClick={logout}>Sign out</button></div></header>
+    <main className="page-shell"><div className={`notice ${data?.collection_error || loadError ? 'warning' : ''}`}>{loadError || (data?.collection_error ? `Last collector error: ${data.collection_error}` : 'Collector is running. This dashboard submits orders only to Binance Spot Demo.')}</div>
+      <section className="metric-grid"><Metric label="BTC / USDT" value={market.price == null ? '—' : `$${usd(market.price)}`} detail={data?.observed_at ? `Collected ${fmtTime(data.observed_at)}` : 'Waiting for first collection'}/><Metric label="24h change" value={market.price_change_24h_pct == null ? '—' : `${Number(market.price_change_24h_pct).toFixed(2)}%`} detail={market.low_24h != null ? `24h range $${usd(market.low_24h)} – $${usd(market.high_24h)}` : '24h range —'} tone={Number(market.price_change_24h_pct) < 0 ? 'negative' : 'positive'}/><Metric label="Open BTC positions" value={summary.open_position_count ?? summary.active_count ?? '—'} detail={openPnl == null ? 'Unrealized P&L unavailable' : `Gross unrealized: ${openPnl > 0 ? '+' : openPnl < 0 ? '−' : ''}$${usd(Math.abs(openPnl))} USDT · fees excluded`} tone={openPnl > 0 ? 'positive' : openPnl < 0 ? 'negative' : ''}/><Metric label="Closed demo trades" value={summary.closed_count ?? '—'} detail={`${summary.wins ?? 0} winning trades`}/></section>
+      <PnlPanel periods={data?.pnl_periods} rate={usdInrRate} rateDate={usdInrDate}/>
+      <section className="primary-grid"><Chart rows={data?.history?.hourly_market_observations || []}/><section className="card panel trade-panel"><div className="section-heading"><h2>Prepare a demo trade</h2><span className="status">LONG ONLY</span></div>
+        <div className={`hint ${configured ? '' : 'hint-warning'}`}>{configured ? 'Demo API keys configured. Entry and protective orders go to Binance Demo only.' : 'Add BINANCE_DEMO_API_KEY and BINANCE_DEMO_API_SECRET to .env to enable order submission.'}</div>
+        <form onSubmit={submitTrade} className="trade-form"><label className="field"><span>Entry price (USDT)</span><input inputMode="decimal" value={form.entry} onChange={(e) => updateField('entry', e.target.value)} required placeholder="e.g. 65000"/></label><label className="field"><span>Investment amount (USDT; approx USD)</span><input inputMode="decimal" type="number" min="0.01" step="0.01" value={form.amount} onChange={(e) => updateField('amount', e.target.value)} required placeholder="e.g. 100"/><small>Estimated BTC quantity: {estimatedQty > 0 ? `${estimatedQty.toFixed(8)} (actual order rounds down)` : '—'}</small></label>
+          <label className="field"><span>Stop-loss price (USDT)</span><input inputMode="decimal" value={form.stop} onChange={(e) => updateField('stop', e.target.value)} required placeholder="At most 0.5% below entry"/></label><label className="field"><span>Take-profit price (USDT)</span><input inputMode="decimal" value={form.target} onChange={(e) => updateField('target', e.target.value)} required placeholder="Above entry"/></label>
+          <div className={`hint risk-hint ${stopDistance == null ? '' : stopValid ? 'valid' : 'invalid'}`}>{riskMessage}</div><div className="hint estimate-hint">{estimate ? <>Estimated max loss at stop: {inrOutcome(estimate.loss)} · estimated max profit at target: {inrOutcome(estimate.profit)}. Gross estimate; actual stop-market fills can be worse and fees/slippage are excluded.</> : 'Enter a valid budget, stop below entry and target above entry to see estimated outcomes.'}</div>
+          <div className="muted fx-status">{usdInrRate == null ? 'USD/INR rate unavailable; INR estimates will appear when a rate can be fetched.' : `Latest published USD/INR reference rate: 1 USD = ₹${usdInrRate.toFixed(4)} · rate date ${usdInrDate} · CurrencyFreaks rates update daily`}</div>
+          <label className="confirm-row"><input type="checkbox" checked={form.confirm} onChange={(e) => updateField('confirm', e.target.checked)} required/><span>I reviewed these values and confirm this order is for Binance Spot Demo (virtual funds).</span></label><div className="submit-row"><button className="button primary full" type="submit" disabled={!configured || !stopValid || !form.confirm || submitting}>{submitting ? 'Submitting…' : 'Place demo limit buy'}</button><span className="form-message" role="status">{formMessage}</span></div>
+        </form><p className="muted trade-help">Enter your budget in USDT (close to USD value). BTC quantity is calculated from your budget and entry price, then rounded down to Binance's quantity step. The entry is a limit buy. After it fills, the app places a Binance OCO take-profit and stop-loss exit.</p>
+      </section></section>
+      <TradeHistory trades={data?.trades || []} refresh={refresh}/><NewsPanel items={data?.news || []}/><footer className="footer">Demo only · No live Binance order endpoint is configured · ChatGPT export is manual</footer>
+    </main></>;
+}
+
+export default Dashboard;

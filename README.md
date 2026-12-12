@@ -76,6 +76,27 @@ python -m uvicorn btc_agent.server:app --app-dir src --host 127.0.0.1 --port 800
 
 Open `http://127.0.0.1:8000` and use the dashboard credentials in `.env`.
 
+## React frontend development
+
+The dashboard source is organized under `frontend/src`: pages, reusable components, formatting helpers, and responsive styles are kept in separate files. It is built with Vite into self-contained `src/btc_agent/static/index.html` and `login.html` files, so the existing FastAPI routes continue to serve the UI without backend changes. Node.js is needed to develop or build the frontend; it does not need to run with the deployed Python service.
+
+To develop the UI with live reload, run the backend in one Command Prompt as described above, then open a second Command Prompt:
+
+```cmd
+cd /d D:\bunny\coding\ai_trading_agent\frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173` on the PC. For phone testing, use `http://<PC-IPv4-address>:5173` from a phone on the same Wi-Fi. The Vite development server proxies `/api` requests to the local FastAPI server.
+
+Before running the app through FastAPI after changing the React source, build the static pages:
+
+```cmd
+cd /d D:\bunny\coding\ai_trading_agent\frontend
+npm run build
+```
+
 ## ChatGPT custom GPT
 
 Follow the setup notes and copy-ready instructions in `chatgpt/BTC_SPOT_DEMO_GPT.md`. Create a custom GPT with Code Interpreter / Data Analysis enabled. Use that GPT for the manual file-attachment analysis flow.
