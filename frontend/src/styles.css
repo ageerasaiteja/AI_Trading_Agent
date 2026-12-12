@@ -22,4 +22,5 @@
 .direction-tab.selected.short{border-color:#743443;background:#3d2029;color:var(--red)}
 .direction-tab:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .trade-fields{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+.trade-token-field{grid-column:1/-1}.token-status{color:var(--green)!important}.token-status.error{color:var(--red)!important}
 @media(max-width:640px){.trade-fields{grid-template-columns:minmax(0,1fr)}.trade-fields>*{grid-column:1}}

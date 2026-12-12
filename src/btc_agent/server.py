@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from . import database
 from .config import Settings
 from .history import daily_log_path, load_recent_history
+from .feeds import fetch_live_price
 from .main import collector_loop
 from .orders import sync_demo_trades
 from .futures_orders import submit_futures_demo_trade, sync_futures_demo_trades
@@ -309,6 +310,15 @@ async def home(request: Request):
 @app.get("/api/dashboard")
 def dashboard(_: str = Depends(require_auth)):
     return _dashboard_data()
+
+
+@app.get("/api/market/price")
+def live_market_price(_: str = Depends(require_auth)):
+    try:
+        return fetch_live_price(settings)
+    except Exception as exc:
+        log.warning("Live Futures price refresh failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Live Futures price is temporarily unavailable") from exc
 
 
 @app.get("/api/export")

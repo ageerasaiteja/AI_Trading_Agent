@@ -11,7 +11,7 @@ class Settings:
     news_limit: int = 20
     enable_openai: bool = False
     symbol: str = "BTCUSDT"
-    binance_base_url: str = "https://fapi.binance.com"
+    binance_base_url: str = "https://demo-fapi.binance.com"
     openai_model: str = "gpt-5-mini"
     output_path: str = "data/agent_log.jsonl"
     database_path: str = "data/trades.sqlite3"

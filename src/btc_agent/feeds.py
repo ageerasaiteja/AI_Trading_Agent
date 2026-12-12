@@ -20,24 +20,38 @@ RSS_FEEDS = {
 }
 
 
-def _get_json(url: str):
+def _get_json(url: str, timeout: int = HTTP_TIMEOUT_SECONDS, retries: int = TRANSIENT_RETRIES):
     request = urllib.request.Request(url, headers={"User-Agent": "btc-market-monitor/0.1"})
-    for attempt in range(TRANSIENT_RETRIES + 1):
+    for attempt in range(retries + 1):
         try:
-            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
-            if exc.code not in {429, 500, 502, 503, 504} or attempt >= TRANSIENT_RETRIES:
+            if exc.code not in {429, 500, 502, 503, 504} or attempt >= retries:
                 raise
             delay = attempt + 1
-            log.warning("Transient HTTP %s from %s; retrying in %ss (%s/%s)", exc.code, url, delay, attempt + 1, TRANSIENT_RETRIES)
+            log.warning("Transient HTTP %s from %s; retrying in %ss (%s/%s)", exc.code, url, delay, attempt + 1, retries)
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            if attempt >= TRANSIENT_RETRIES:
+            if attempt >= retries:
                 raise
             delay = attempt + 1
-            log.warning("Market data request failed (%s); retrying in %ss (%s/%s)", exc, delay, attempt + 1, TRANSIENT_RETRIES)
+            log.warning("Market data request failed (%s); retrying in %ss (%s/%s)", exc, delay, attempt + 1, retries)
         time.sleep(delay)
     raise RuntimeError("HTTP retry loop ended unexpectedly")
+
+
+def fetch_live_price(settings: Settings) -> dict:
+    """Fetch fresh last-traded and mark prices for the dashboard display."""
+    base = settings.binance_base_url.rstrip("/")
+    query = urllib.parse.urlencode({"symbol": settings.symbol})
+    last = _get_json(f"{base}/fapi/v1/ticker/price?{query}", timeout=5, retries=0)
+    mark = _get_json(f"{base}/fapi/v1/premiumIndex?{query}", timeout=5, retries=0)
+    return {
+        "symbol": settings.symbol,
+        "price": float(last["price"]),
+        "mark_price": float(mark["markPrice"]),
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def fetch_market(settings: Settings) -> dict:

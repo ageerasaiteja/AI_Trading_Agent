@@ -6,7 +6,7 @@ A single-process BTCUSDT market and news monitor with a password-protected React
 
 1. The service collects BTC market data every ten seconds and RSS headlines every 120 seconds by default, saving UTC date-based JSONL snapshots.
 2. Export **72h data**, attach the JSON to the custom GPT instructions in `chatgpt/BTC_SPOT_DEMO_GPT.md`, and review its suggested direction and levels.
-3. Choose LONG or SHORT, enter the USDT position notional, entry, stop and target. Quantity is calculated from notional and entry then rounded down to Binance's Futures quantity increment.
+3. Paste the GPT's `BTC1|LONG|entry|stop|target` or `BTC1|SHORT|entry|stop|target` token into the dashboard to prefill direction and prices. Enter the USDT position notional, review the expiry and risk estimate, then confirm manually. Quantity is calculated from notional and entry then rounded down to Binance's Futures quantity increment. A token never submits an order by itself.
 4. The service respects the account's existing One-way or Hedge position mode, sets BTCUSDT to isolated margin and 1× leverage before a new entry, and permits only one BTCUSDT position/order set at a time. It refuses to submit if Binance reports an existing BTCUSDT position or open order.
 5. Each limit entry is sent with Binance GTD expiry (15 minutes, 1 hour, 4 hours, or 24 hours; 1 hour by default). If partially filled, the app cancels the remainder and protects the acquired position. It uses the Futures user-data WebSocket for prompt order updates and reconciles state through REST every two seconds as a backup. After a fill, it places separate mark-price `STOP_MARKET` and `TAKE_PROFIT_MARKET` close-position algo orders; SQLite stores their IDs and estimated gross realized P&L.
 
@@ -73,7 +73,7 @@ The build writes the self-contained dashboard and login pages to `src/btc_agent/
 
 ## Operational limitations
 
-- Public market monitoring uses Binance USDⓈ-M futures price, mark price, funding rate and candles. Order/account APIs use the Futures Demo environment.
+- Market monitoring and order/account APIs use Binance USDⓈ-M Futures Demo data. The dashboard refreshes last and mark prices every two seconds; saved collection snapshots still follow `POLL_INTERVAL_SECONDS`.
 - The user-data WebSocket reconnects with backoff, renews its listen key, and reconciles through REST on each reconnect. Binance closes a stream connection after 24 hours, so scheduled reconnection is expected. REST polling remains active every two seconds as a fallback.
 - Entry is a limit order. Protection is submitted after a fill is detected; even with WebSocket notifications there can be a brief unprotected interval while the app reacts and Binance accepts the protective orders.
 - The app calculates gross P&L from average fills and does not subtract commissions, funding, or slippage.
