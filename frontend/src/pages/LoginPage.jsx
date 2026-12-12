@@ -9,7 +9,10 @@ function LoginPage() {
   async function submit(event) {
     event.preventDefault(); setError(''); setBusy(true);
     try {
+      const csrfResponse = await fetch('/api/csrf', { cache: 'no-store' });
+      if (!csrfResponse.ok) throw new Error(await errorMessage(csrfResponse));
       const response = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() }, body: JSON.stringify({ username, password }) });
+      if (response.status === 403) throw new Error('Your login security token is out of sync. Refresh this page and try again.');
       if (!response.ok) throw new Error(await errorMessage(response));
       window.location.assign('/');
     } catch (err) { setError(err.message); setBusy(false); }

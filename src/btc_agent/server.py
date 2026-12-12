@@ -257,6 +257,18 @@ async def login_page(request: Request):
         return response
 
 
+@app.get("/api/csrf")
+def csrf_token(request: Request):
+    if not settings.dashboard_password or not settings.jwt_secret:
+        raise HTTPException(status_code=503, detail="Set DASHBOARD_PASSWORD and JWT_SECRET in .env before using the dashboard")
+    token = secrets.token_urlsafe(24)
+    response = JSONResponse({"ok": True})
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie("csrf_token", token, httponly=False, samesite="strict",
+                        secure=request.url.scheme == "https", max_age=900, path="/")
+    return response
+
+
 @app.post("/api/login")
 def login(body: LoginRequest, request: Request, _: None = Depends(require_csrf)):
     if not settings.dashboard_password or not settings.jwt_secret:
