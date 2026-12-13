@@ -161,7 +161,10 @@ def sync_demo_trades(settings: Settings) -> None:
     if not settings.binance_demo_api_key or not settings.binance_demo_api_secret:
         return
     client = _client(settings)
-    for trade in database.active_trades(settings.database_path):
+    # This tracker uses Spot endpoints and BTC balance. Never let it inspect
+    # or mutate Futures records; the Futures tracker owns those positions.
+    for trade in (row for row in database.active_trades(settings.database_path)
+                  if row.get("market_type", "SPOT") == "SPOT"):
         trade_id = trade["trade_id"]
         status = trade["entry_status"]
         needs_fill_reconciliation = status == "FILLED" and float(trade.get("executed_qty") or 0) <= 0

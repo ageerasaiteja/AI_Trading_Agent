@@ -103,7 +103,12 @@ async def futures_user_stream_loop(settings: Settings, status: dict) -> None:
             # Do not log exception text: some WebSocket errors include the URL,
             # and that URL contains the private listen key.
             status.update(state="reconnecting", last_error=type(exc).__name__)
-            log.warning("Binance Futures Demo order stream connection failed (%s)", type(exc).__name__)
+            if isinstance(exc, NameError):
+                # A NameError is a local code fault. Log its stack for diagnosis;
+                # unlike general connection errors, it cannot contain a listen key.
+                log.exception("Binance Futures Demo order stream code error (NameError)")
+            else:
+                log.warning("Binance Futures Demo order stream connection failed (%s)", type(exc).__name__)
         finally:
             if keepalive_task:
                 keepalive_task.cancel()

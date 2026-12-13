@@ -10,6 +10,7 @@ TRADE_FIELDS = {
     "realized_pnl", "closed_at", "last_error",
     "market_type", "futures_stop_algo_id", "futures_target_algo_id", "futures_position_side", "entry_expires_at",
     "manual_close_client_id",
+    "partial_fill_at",
 }
 
 
@@ -33,7 +34,7 @@ def init_db(path: str) -> None:
             average_entry REAL, protection_status TEXT NOT NULL DEFAULT 'NOT_SUBMITTED',
             protect_client_id TEXT NOT NULL, protect_order_list_id TEXT,
             exit_status TEXT, exit_price REAL, realized_pnl REAL, closed_at TEXT,
-            last_error TEXT, manual_close_client_id TEXT
+            last_error TEXT, manual_close_client_id TEXT, partial_fill_at TEXT
         )""")
         columns = {row[1] for row in db.execute("PRAGMA table_info(demo_trades)")}
         if "investment_usdt" not in columns:
@@ -43,7 +44,8 @@ def init_db(path: str) -> None:
                                   ("futures_target_algo_id", "TEXT"),
                                   ("futures_position_side", "TEXT"),
                                   ("entry_expires_at", "TEXT"),
-                                  ("manual_close_client_id", "TEXT")):
+                                  ("manual_close_client_id", "TEXT"),
+                                  ("partial_fill_at", "TEXT")):
             if name not in columns:
                 db.execute(f"ALTER TABLE demo_trades ADD COLUMN {name} {declaration}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_demo_trades_updated ON demo_trades(updated_at)")
@@ -69,6 +71,15 @@ def update_trade(path: str, trade_id: str, **fields) -> None:
         db.execute(
             f"UPDATE demo_trades SET {assignments} WHERE trade_id=?",
             [*updates.values(), trade_id],
+        )
+
+
+def mark_partial_fill_at(path: str, trade_id: str, timestamp: str) -> None:
+    """Keep the first observed partial-fill time stable across WS and REST updates."""
+    with _connect(path) as db:
+        db.execute(
+            "UPDATE demo_trades SET partial_fill_at=COALESCE(partial_fill_at, ?), updated_at=? WHERE trade_id=?",
+            (timestamp, datetime.now(timezone.utc).isoformat(), trade_id),
         )
 
 

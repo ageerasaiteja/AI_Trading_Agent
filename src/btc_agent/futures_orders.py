@@ -1,5 +1,5 @@
 """Manual long/short order submission and reconciliation for USDⓈ-M Futures Demo."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 import logging
 import threading
@@ -17,6 +17,55 @@ FINAL_ENTRY = {"FILLED", "CANCELED", "EXPIRED", "REJECTED"}
 
 def _client(settings: Settings) -> BinanceFuturesDemoClient:
     return BinanceFuturesDemoClient(settings.binance_futures_demo_api_key, settings.binance_futures_demo_api_secret)
+
+
+def _record_partial_fill(settings: Settings, trade: dict) -> dict:
+    database.mark_partial_fill_at(
+        settings.database_path, trade["trade_id"], datetime.now(timezone.utc).isoformat()
+    )
+    return database.get_trade(settings.database_path, trade["trade_id"]) or trade
+
+
+def _partial_fill_grace_elapsed(settings: Settings, trade: dict) -> bool:
+    partial_at = trade.get("partial_fill_at")
+    if not partial_at:
+        trade = _record_partial_fill(settings, trade)
+        partial_at = trade.get("partial_fill_at")
+    if not partial_at:
+        return False
+    detected = datetime.fromisoformat(str(partial_at).replace("Z", "+00:00"))
+    if detected.tzinfo is None:
+        detected = detected.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) >= detected + timedelta(seconds=settings.partial_fill_grace_seconds)
+
+
+def _cancel_entry_remainder(settings: Settings, trade: dict, client: BinanceFuturesDemoClient,
+                            reason: str) -> dict:
+    """Cancel an outstanding entry and persist Binance's final executed quantity."""
+    pending = {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}
+    if trade.get("entry_status") not in pending:
+        return trade
+    try:
+        order = client.cancel_order(settings.symbol, trade["entry_client_id"])
+        executed = Decimal(order.get("executedQty", str(trade.get("executed_qty") or 0)))
+        quote = Decimal(order.get("cumQuote", str(trade.get("quote_qty") or 0)))
+        average = quote / executed if executed else None
+        status = order.get("status", "CANCELED")
+        database.update_trade(
+            settings.database_path, trade["trade_id"], entry_status=status,
+            executed_qty=float(executed), quote_qty=float(quote),
+            average_entry=float(average) if average is not None else None,
+            last_error=None if status not in pending else f"{reason}: Binance has not confirmed entry cancellation",
+        )
+        if status in pending:
+            raise BinanceFuturesError("Binance has not confirmed cancellation of the remaining entry quantity")
+        log.info("Canceled Futures Demo entry remainder: trade_id=%s reason=%s final_status=%s executed=%s",
+                 trade["trade_id"][:8], reason, status, executed)
+        return database.get_trade(settings.database_path, trade["trade_id"]) or trade
+    except Exception as exc:
+        database.update_trade(settings.database_path, trade["trade_id"],
+                              last_error=f"{reason}: entry cancellation/reconciliation failed: {exc}")
+        raise
 
 
 def _rules(settings: Settings, client: BinanceFuturesDemoClient):
@@ -135,19 +184,13 @@ def submit_futures_demo_trade(settings: Settings, direction: str, entry: str, in
                 executed_qty=float(executed), quote_qty=float(quote),
                 average_entry=float(average) if average is not None else None, last_error=None)
             log.info("Futures Demo entry response: trade_id=%s order_id=%s status=%s", trade_id[:8], order.get("orderId"), order.get("status", "NEW"))
+            if order.get("status") == "PARTIALLY_FILLED":
+                trade = database.get_trade(settings.database_path, trade_id) or {}
+                _record_partial_fill(settings, trade)
             with _sync_lock:
-                if order.get("status") == "PARTIALLY_FILLED":
-                    # Protect any acquired position immediately; cancel its remainder.
-                    order = client.cancel_order(settings.symbol, entry_id)
-                    executed = Decimal(order.get("executedQty", str(executed)))
-                    quote = Decimal(order.get("cumQuote", str(quote)))
-                    average = quote / executed if executed else None
-                    database.update_trade(settings.database_path, trade_id, entry_status=order.get("status", "CANCELED"),
-                        executed_qty=float(executed), quote_qty=float(quote),
-                        average_entry=float(average) if average is not None else None)
                 trade = database.get_trade(settings.database_path, trade_id)
                 if (trade and Decimal(str(trade.get("executed_qty") or 0)) > 0
-                        and trade.get("entry_status") in FINAL_ENTRY
+                        and trade.get("entry_status") in (FINAL_ENTRY | {"PARTIALLY_FILLED"})
                         and trade.get("protection_status") in {"NOT_SUBMITTED", "SUBMITTING", "UNKNOWN"}):
                     _ensure_protection(settings, trade, client)
         except BinanceFuturesError as exc:
@@ -317,6 +360,9 @@ def close_futures_demo_trade(settings: Settings, trade_id: str) -> dict:
             if trade.get("exit_status") in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
                 raise ValueError("A close order is already pending or its Binance status is uncertain; refresh before retrying")
 
+        if trade.get("entry_status") in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
+            trade = _cancel_entry_remainder(settings, trade, client, "Manual position close")
+
         position_side = trade.get("futures_position_side") or "BOTH"
         position_rows = client.positions(settings.symbol)
         matching = [row for row in position_rows
@@ -412,33 +458,16 @@ def handle_futures_order_update(settings: Settings, order_update: dict) -> None:
         quote = average * executed if average is not None else Decimal(str(trade.get("quote_qty") or 0))
 
         if status == "PARTIALLY_FILLED":
-            # Stop further entry fills first, then protect the quantity Binance
-            # confirms was acquired. If cancellation is uncertain, REST retries.
-            try:
-                canceled = client.cancel_order(settings.symbol, trade["entry_client_id"])
-                status = canceled.get("status", "CANCELED")
-                executed = Decimal(canceled.get("executedQty", str(executed)))
-                quote = Decimal(canceled.get("cumQuote", str(quote)))
-                canceled_average = quote / executed if executed else None
-                if canceled_average is not None:
-                    average = canceled_average
-            except Exception as exc:
-                database.update_trade(settings.database_path, trade["trade_id"],
-                    entry_status=status, executed_qty=float(executed), quote_qty=float(quote),
-                    average_entry=float(average) if average is not None else None,
-                    last_error=f"WebSocket partial-fill remainder cancellation: {exc}")
-                log.exception("Could not cancel partially filled entry remainder: trade_id=%s", trade["trade_id"][:8])
-                _sync_futures_demo_trades(settings)
-                return
+            trade = _record_partial_fill(settings, trade)
 
         database.update_trade(settings.database_path, trade["trade_id"],
             entry_status=status, executed_qty=float(executed), quote_qty=float(quote),
             average_entry=float(average) if average is not None else None, last_error=None)
         trade = database.get_trade(settings.database_path, trade["trade_id"]) or trade
-        if executed > 0 and status in FINAL_ENTRY and trade.get("protection_status") in {
+        if executed > 0 and status in (FINAL_ENTRY | {"PARTIALLY_FILLED"}) and trade.get("protection_status") in {
             "NOT_SUBMITTED", "SUBMITTING", "UNKNOWN"
         }:
-            log.info("WebSocket confirmed Futures Demo entry fill; submitting protection immediately: trade_id=%s status=%s",
+            log.info("WebSocket confirmed Futures Demo entry fill; submitting protection immediately while entry remains active: trade_id=%s status=%s",
                      trade["trade_id"][:8], status)
             _ensure_protection(settings, trade, client)
         _sync_futures_demo_trades(settings)
@@ -466,25 +495,36 @@ def _sync_futures_demo_trades(settings: Settings) -> None:
                     average_entry=float(average) if average is not None else None, last_error=None)
                 trade = database.get_trade(settings.database_path, trade_id) or trade
                 if status == "PARTIALLY_FILLED":
-                    order = client.cancel_order(settings.symbol, trade["entry_client_id"])
-                    executed = Decimal(order.get("executedQty", str(executed)))
-                    quote = Decimal(order.get("cumQuote", str(quote)))
-                    average = quote / executed if executed else None
-                    database.update_trade(settings.database_path, trade_id,
-                        entry_status=order.get("status", "CANCELED"),
-                        executed_qty=float(executed), quote_qty=float(quote),
-                        average_entry=float(average) if average is not None else None)
-                    trade = database.get_trade(settings.database_path, trade_id) or trade
+                    trade = _record_partial_fill(settings, trade)
             except Exception as exc:
                 database.update_trade(settings.database_path, trade_id, last_error=f"Futures entry status check: {exc}")
                 continue
 
         if float(trade.get("executed_qty") or 0) <= 0:
             continue
-        if trade["entry_status"] in FINAL_ENTRY and trade["protection_status"] in {"NOT_SUBMITTED", "SUBMITTING", "UNKNOWN"}:
+        # Recover Futures rows previously misclassified by the old Spot tracker.
+        # That handler recorded this exact BTC-balance error without placing an OCO.
+        if (trade.get("market_type") == "FUTURES"
+                and trade.get("protection_status") == "ERROR"
+                and trade.get("last_error") == "No free BTC is available for the protective exit order"):
+            database.update_trade(settings.database_path, trade_id,
+                                  protection_status="NOT_SUBMITTED", last_error=None)
+            trade = database.get_trade(settings.database_path, trade_id) or trade
+
+        if (trade["entry_status"] in (FINAL_ENTRY | {"PARTIALLY_FILLED"})
+                and trade["protection_status"] in {"NOT_SUBMITTED", "SUBMITTING", "UNKNOWN"}):
             # Unknown network/server outcomes are retried only after idempotent client-ID reconciliation.
             _ensure_protection(settings, trade, client)
             trade = database.get_trade(settings.database_path, trade_id) or trade
+
+        if (trade.get("entry_status") == "PARTIALLY_FILLED"
+                and _partial_fill_grace_elapsed(settings, trade)):
+            try:
+                trade = _cancel_entry_remainder(settings, trade, client, "Partial-fill grace period elapsed")
+            except Exception as exc:
+                log.warning("Futures Demo partial-entry cancellation will be retried: trade_id=%s error=%s",
+                            trade_id[:8], exc)
+                continue
         if trade.get("protection_status") != "ACTIVE":
             continue
         try:
@@ -496,6 +536,10 @@ def _sync_futures_demo_trades(settings: Settings) -> None:
                 if current.get("algoStatus") in {"TRIGGERED", "FINISHED"} and triggered_order_id:
                     closed_order = client.order(settings.symbol, order_id=str(triggered_order_id))
                     if closed_order.get("status") == "FILLED":
+                        if trade.get("entry_status") in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
+                            trade = _cancel_entry_remainder(
+                                settings, trade, client, "Protective exit triggered"
+                            )
                         _close_trade(settings, trade, client, closed_order, str(sibling.get("algoId", "")) or None)
                         break
         except Exception as exc:
