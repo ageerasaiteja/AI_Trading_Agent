@@ -33,6 +33,7 @@ _history_cache = {"expires": 0.0, "data": None}
 app = FastAPI(title="BTC Futures Demo Dashboard", docs_url=None, redoc_url=None, openapi_url=None)
 HTML_PATH = Path(__file__).parent / "static" / "index.html"
 LOGIN_PATH = Path(__file__).parent / "static" / "login.html"
+FAVICON_PATH = Path(__file__).parent / "static" / "favicon.svg"
 
 
 class LoginRequest(BaseModel):
@@ -342,6 +343,11 @@ async def _trade_tracker_loop() -> None:
         except Exception:
             log.exception("Demo order tracking pass failed")
         await asyncio.sleep(settings.trade_poll_seconds)
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+async def favicon():
+    return FileResponse(FAVICON_PATH, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/login", response_class=HTMLResponse)
