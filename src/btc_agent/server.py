@@ -21,7 +21,7 @@ from .config import Settings
 from .history import load_recent_history, read_recent_records
 from .main import collector_loop
 from .orders import sync_demo_trades
-from .futures_orders import submit_futures_demo_trade, sync_futures_demo_trades
+from .futures_orders import close_futures_demo_trade, submit_futures_demo_trade, sync_futures_demo_trades
 from .futures_stream import futures_user_stream_loop
 from .binance_futures_demo import BinanceFuturesDemoClient, BinanceFuturesError
 
@@ -257,6 +257,9 @@ async def _collector_event(kind: str, data: dict) -> None:
     elif kind == "analysis_market":
         app.state.analysis_observed_at = data.get("observed_at")
         app.state.latest_market_record = data.get("market", {})
+    elif kind == "analysis_saved":
+        with _history_lock:
+            _history_cache["expires"] = 0.0
     elif kind == "news":
         app.state.latest_news = data.get("items", [])
         await _broadcast({"type": "news", "data": app.state.latest_news})
@@ -551,6 +554,20 @@ def create_demo_trade(body: TradeRequest, _: str = Depends(require_auth)):
         return {"trade": result, "mode": "BINANCE USDⓈ-M FUTURES DEMO · ISOLATED · 1×"}
     except (InvalidOperation, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BinanceFuturesError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/trades/{trade_id}/close", dependencies=[Depends(require_csrf), Depends(_rate_limit("trade_close", 5, 60))])
+def close_trade(trade_id: str, _: str = Depends(require_auth)):
+    trade = database.get_trade(settings.database_path, trade_id)
+    if not trade:
+        raise HTTPException(status_code=404, detail="Trade not found")
+    try:
+        result = close_futures_demo_trade(settings, trade_id)
+        return {"trade": result, "mode": "BINANCE USDⓈ-M FUTURES DEMO · MARKET CLOSE"}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except BinanceFuturesError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

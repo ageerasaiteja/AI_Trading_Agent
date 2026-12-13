@@ -245,6 +245,140 @@ def _close_trade(settings: Settings, trade: dict, client: BinanceFuturesDemoClie
     log.info("Futures Demo trade closed: trade_id=%s exit=%s gross_pnl=%s USDT", trade["trade_id"][:8], exit_price, pnl)
 
 
+def _finish_manual_close(settings: Settings, trade: dict, client: BinanceFuturesDemoClient,
+                         order: dict) -> None:
+    qty = Decimal(str(order.get("executedQty", "0")))
+    if qty <= 0:
+        raise BinanceFuturesError("Binance returned a filled close order with no executed quantity")
+    average = Decimal(str(order.get("avgPrice", "0")))
+    if average <= 0:
+        quote = Decimal(str(order.get("cumQuote", "0")))
+        if quote > 0:
+            order = {**order, "avgPrice": str(quote / qty)}
+    for algo_id in (trade.get("futures_stop_algo_id"), trade.get("futures_target_algo_id")):
+        if not algo_id:
+            continue
+        try:
+            client.cancel_algo_order(str(algo_id))
+        except BinanceFuturesError as exc:
+            if exc.code not in {-2011, -2013}:
+                log.warning("Could not cancel Futures protection after manual close: trade_id=%s algo_id=%s error=%s",
+                            trade["trade_id"][:8], algo_id, exc)
+    _close_trade(settings, trade, client, order, None)
+
+
+def _reconcile_manual_close(settings: Settings, trade: dict, client: BinanceFuturesDemoClient) -> bool:
+    client_id = trade.get("manual_close_client_id")
+    if not client_id or trade.get("exit_status") not in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
+        return False
+    try:
+        order = client.order(settings.symbol, client_id=str(client_id))
+    except BinanceFuturesError as exc:
+        if exc.code == -2013:
+            database.update_trade(settings.database_path, trade["trade_id"], exit_status="UNKNOWN",
+                                  last_error="Binance has not confirmed the manual close order yet; keeping protection active")
+            return False
+        database.update_trade(settings.database_path, trade["trade_id"], exit_status="UNKNOWN", last_error=str(exc))
+        return False
+    status = order.get("status", "UNKNOWN")
+    if status == "FILLED":
+        _finish_manual_close(settings, trade, client, order)
+        return True
+    if status in {"NEW", "PARTIALLY_FILLED"}:
+        database.update_trade(settings.database_path, trade["trade_id"], exit_status=status, last_error=None)
+        return True
+    database.update_trade(settings.database_path, trade["trade_id"], exit_status=status,
+                          last_error=f"Manual close order ended with status {status}")
+    return False
+
+
+def close_futures_demo_trade(settings: Settings, trade_id: str) -> dict:
+    """Close only this app-managed Futures Demo position with a market order."""
+    if not settings.binance_futures_demo_api_key or not settings.binance_futures_demo_api_secret:
+        raise BinanceFuturesError("Binance Futures Demo API credentials are not configured")
+    with _sync_lock:
+        trade = database.get_trade(settings.database_path, trade_id)
+        if not trade:
+            raise ValueError("Trade not found")
+        if trade.get("market_type") != "FUTURES":
+            raise ValueError("Only Futures Demo trades can be closed here")
+        if trade.get("closed_at"):
+            return trade
+        if Decimal(str(trade.get("executed_qty") or 0)) <= 0 or trade.get("protection_status") != "ACTIVE":
+            raise ValueError("This trade has no filled, protected Futures position to close")
+
+        client = _client(settings)
+        pending_status = trade.get("exit_status")
+        if trade.get("manual_close_client_id") and pending_status in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
+            _reconcile_manual_close(settings, trade, client)
+            trade = database.get_trade(settings.database_path, trade_id) or trade
+            if trade.get("closed_at"):
+                return trade
+            if trade.get("exit_status") in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
+                raise ValueError("A close order is already pending or its Binance status is uncertain; refresh before retrying")
+
+        position_side = trade.get("futures_position_side") or "BOTH"
+        position_rows = client.positions(settings.symbol)
+        matching = [row for row in position_rows
+                    if (row.get("positionSide", "BOTH") == position_side)
+                    and Decimal(str(row.get("positionAmt", "0"))) != 0]
+        if position_side == "BOTH":
+            matching = [row for row in matching if
+                        (Decimal(str(row.get("positionAmt", "0"))) > 0) == (trade["side"] == "LONG")]
+        position_qty = sum((abs(Decimal(str(row.get("positionAmt", "0")))) for row in matching), Decimal("0"))
+        if position_qty <= 0:
+            _sync_futures_demo_trades(settings)
+            refreshed = database.get_trade(settings.database_path, trade_id) or trade
+            if refreshed.get("closed_at"):
+                return refreshed
+            raise ValueError("Binance reports no open position for this trade; refresh its status before closing")
+
+        info = client.exchange_info(settings.symbol).get("symbols", [])
+        if not info:
+            raise BinanceFuturesError("Binance did not return Futures quantity rules")
+        filters = {item["filterType"]: item for item in info[0].get("filters", [])}
+        quantity_filter = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE")
+        if not quantity_filter:
+            raise BinanceFuturesError("Binance did not return market quantity rules")
+        step = Decimal(quantity_filter["stepSize"])
+        min_qty = Decimal(quantity_filter.get("minQty", "0"))
+        max_qty = Decimal(quantity_filter.get("maxQty", "0"))
+        quantity = floor_to_step(position_qty, step)
+        recorded_qty = Decimal(str(trade.get("executed_qty") or 0))
+        if quantity <= 0 or quantity != position_qty or quantity < min_qty or (max_qty > 0 and quantity > max_qty):
+            raise ValueError("The live position quantity does not match Binance market-order rules; reconcile it before closing")
+        if abs(position_qty - recorded_qty) >= step:
+            raise ValueError("The Binance position size differs from this app trade; reconcile it before closing")
+
+        client_id = trade.get("manual_close_client_id")
+        if not client_id or pending_status in {"REJECTED", "CANCELED", "EXPIRED"}:
+            client_id = f"BTCFCL_{trade_id[:16]}_{uuid.uuid4().hex[:8]}"
+        database.update_trade(settings.database_path, trade_id, manual_close_client_id=client_id,
+                              exit_status="SUBMITTING", last_error=None)
+        close_side = "SELL" if trade["side"] == "LONG" else "BUY"
+        try:
+            order = client.place_market_close(settings.symbol, close_side, position_side,
+                                              decimal_text(quantity), str(client_id), position_side == "BOTH")
+        except BinanceFuturesError as exc:
+            # A timeout can happen after Binance accepted the close; reconcile by
+            # deterministic client order ID before reporting failure or retrying.
+            try:
+                order = client.order(settings.symbol, client_id=str(client_id))
+            except BinanceFuturesError:
+                database.update_trade(settings.database_path, trade_id, exit_status="UNKNOWN", last_error=str(exc))
+                raise
+        status = order.get("status", "UNKNOWN")
+        if status == "FILLED":
+            _finish_manual_close(settings, trade, client, order)
+        elif status in {"NEW", "PARTIALLY_FILLED"}:
+            database.update_trade(settings.database_path, trade_id, exit_status=status, last_error=None)
+        else:
+            database.update_trade(settings.database_path, trade_id, exit_status=status,
+                                  last_error=f"Market close order ended with status {status}")
+            raise BinanceFuturesError(f"Binance Futures Demo close order status: {status}")
+        return database.get_trade(settings.database_path, trade_id) or trade
+
+
 def sync_futures_demo_trades(settings: Settings) -> None:
     # WebSocket events and the REST safety poll can arrive together. Serialize
     # reconciliation so they cannot race to place duplicate protective orders.
@@ -316,6 +450,10 @@ def _sync_futures_demo_trades(settings: Settings) -> None:
     client = _client(settings)
     for trade in (row for row in database.active_trades(settings.database_path) if row.get("market_type") == "FUTURES"):
         trade_id = trade["trade_id"]
+        if trade.get("manual_close_client_id") and trade.get("exit_status") in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
+            if _reconcile_manual_close(settings, trade, client):
+                continue
+            trade = database.get_trade(settings.database_path, trade_id) or trade
         if trade["entry_status"] in {"SUBMITTING", "UNKNOWN", "NEW", "PARTIALLY_FILLED"}:
             try:
                 order = client.order(settings.symbol, client_id=trade["entry_client_id"])

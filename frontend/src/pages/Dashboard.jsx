@@ -125,7 +125,7 @@ function Dashboard() {
           <label className="confirm-row"><input type="checkbox" checked={form.confirm} onChange={(e) => updateField('confirm', e.target.checked)} required/><span>I reviewed these values and confirm this is a Binance Futures Demo order at 1× isolated margin (virtual funds). Futures can still be liquidated and may incur funding fees.</span></label><div className="submit-row"><button className="button primary full" type="submit" disabled={!configured || !stopValid || !validGeometry || !form.confirm || submitting}>{submitting ? 'Submitting…' : `Place demo ${form.direction.toLowerCase()} limit order`}</button><span className="form-message" role="status">{formMessage}</span></div>
         </div></form><p className="muted trade-help">The entered USDT amount is position notional, and at 1× the initial margin is approximately the same amount plus fees. BTC quantity is calculated from notional and entry then rounded down to Binance's contract step. After entry fill, the app submits separate mark-price stop-market and take-profit-market close-position orders. One BTCUSDT position/order set at a time is allowed.</p>
       </section></section>
-      <TradeHistory trades={data?.trades || []} refresh={refresh}/><NewsPanel items={data?.news || []}/><footer className="footer">Futures Demo only · No live Binance order endpoint is configured · ChatGPT export is manual</footer>
+      <TradeHistory trades={data?.trades || []} markPrice={market.mark_price} refresh={refresh}/><NewsPanel items={data?.news || []}/><footer className="footer">Futures Demo only · No live Binance order endpoint is configured · ChatGPT export is manual</footer>
     </main></>;
 }
 

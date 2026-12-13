@@ -134,6 +134,19 @@ class BinanceFuturesDemoClient:
     def cancel_order(self, symbol: str, client_id: str):
         return self.request("DELETE", "/fapi/v1/order", {"symbol": symbol, "origClientOrderId": client_id})
 
+    def place_market_close(self, symbol: str, side: str, position_side: str, quantity: str,
+                           client_id: str, reduce_only: bool):
+        params = {
+            "symbol": symbol, "side": side, "positionSide": position_side,
+            "type": "MARKET", "quantity": quantity,
+            "newClientOrderId": client_id, "newOrderRespType": "RESULT",
+        }
+        # Binance does not accept reduceOnly in Hedge Mode; positionSide scopes
+        # the close to the selected LONG or SHORT position there.
+        if reduce_only:
+            params["reduceOnly"] = "true"
+        return self.request("POST", "/fapi/v1/order", params)
+
     def place_close_algo(self, symbol: str, side: str, position_side: str, order_type: str, trigger: str, client_id: str):
         return self.request("POST", "/fapi/v1/algoOrder", {
             "algoType": "CONDITIONAL", "symbol": symbol, "side": side,

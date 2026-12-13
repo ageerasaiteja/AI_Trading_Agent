@@ -9,6 +9,7 @@ TRADE_FIELDS = {
     "protection_status", "protect_order_list_id", "exit_status", "exit_price",
     "realized_pnl", "closed_at", "last_error",
     "market_type", "futures_stop_algo_id", "futures_target_algo_id", "futures_position_side", "entry_expires_at",
+    "manual_close_client_id",
 }
 
 
@@ -32,7 +33,7 @@ def init_db(path: str) -> None:
             average_entry REAL, protection_status TEXT NOT NULL DEFAULT 'NOT_SUBMITTED',
             protect_client_id TEXT NOT NULL, protect_order_list_id TEXT,
             exit_status TEXT, exit_price REAL, realized_pnl REAL, closed_at TEXT,
-            last_error TEXT
+            last_error TEXT, manual_close_client_id TEXT
         )""")
         columns = {row[1] for row in db.execute("PRAGMA table_info(demo_trades)")}
         if "investment_usdt" not in columns:
@@ -41,7 +42,8 @@ def init_db(path: str) -> None:
                                   ("futures_stop_algo_id", "TEXT"),
                                   ("futures_target_algo_id", "TEXT"),
                                   ("futures_position_side", "TEXT"),
-                                  ("entry_expires_at", "TEXT")):
+                                  ("entry_expires_at", "TEXT"),
+                                  ("manual_close_client_id", "TEXT")):
             if name not in columns:
                 db.execute(f"ALTER TABLE demo_trades ADD COLUMN {name} {declaration}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_demo_trades_updated ON demo_trades(updated_at)")

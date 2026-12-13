@@ -125,6 +125,7 @@ async def collector_loop(settings: Settings, on_event=None) -> None:
                 hour_key = observed.strftime("%Y-%m-%dT%H")
                 if time.monotonic() - last_full_market >= settings.analysis_snapshot_interval_seconds and hour_key not in saved_hours:
                     _append_record(settings, {"record_type": "market_snapshot", "observed_at": observed.isoformat(), "symbol": settings.symbol, "market": snapshot})
+                    await emit("analysis_saved", {"observed_at": observed.isoformat()})
                     known_candles.update(c["open_time"] for c in closed_candles)
                     saved_hours.add(hour_key)
                     if len(saved_hours) > 96:
