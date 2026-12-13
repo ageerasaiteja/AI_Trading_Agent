@@ -11,7 +11,7 @@ TRADE_FIELDS = {
     "realized_pnl", "closed_at", "last_error",
     "market_type", "futures_stop_algo_id", "futures_target_algo_id", "futures_position_side", "entry_expires_at",
     "manual_close_client_id",
-    "partial_fill_at",
+    "partial_fill_at", "exit_reason",
 }
 
 
@@ -54,7 +54,8 @@ def init_db(path: str) -> None:
                                   ("futures_position_side", "TEXT"),
                                   ("entry_expires_at", "TEXT"),
                                   ("manual_close_client_id", "TEXT"),
-                                  ("partial_fill_at", "TEXT")):
+                                  ("partial_fill_at", "TEXT"),
+                                  ("exit_reason", "TEXT")):
             if name not in columns:
                 db.execute(f"ALTER TABLE demo_trades ADD COLUMN {name} {declaration}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_demo_trades_updated ON demo_trades(updated_at)")

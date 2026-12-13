@@ -268,7 +268,7 @@ def _ensure_protection(settings: Settings, trade: dict, client: BinanceFuturesDe
 
 
 def _close_trade(settings: Settings, trade: dict, client: BinanceFuturesDemoClient,
-                 closed_order: dict, sibling_algo_id: str | None) -> None:
+                 closed_order: dict, sibling_algo_id: str | None, exit_reason: str) -> None:
     qty = Decimal(str(closed_order.get("executedQty", "0")))
     exit_price = Decimal(str(closed_order.get("avgPrice", "0")))
     if qty <= 0 or exit_price <= 0:
@@ -284,7 +284,8 @@ def _close_trade(settings: Settings, trade: dict, client: BinanceFuturesDemoClie
                 log.warning("Could not cancel sibling Futures algo order for trade %s: %s", trade["trade_id"][:8], exc)
     database.update_trade(settings.database_path, trade["trade_id"], protection_status="COMPLETE",
                           exit_status="FILLED", exit_price=float(exit_price), realized_pnl=float(pnl),
-                          closed_at=datetime.now(timezone.utc).isoformat(), last_error=None)
+                          closed_at=datetime.now(timezone.utc).isoformat(), last_error=None,
+                          exit_reason=exit_reason)
     log.info("Futures Demo trade closed: trade_id=%s exit=%s gross_pnl=%s USDT", trade["trade_id"][:8], exit_price, pnl)
 
 
@@ -307,7 +308,7 @@ def _finish_manual_close(settings: Settings, trade: dict, client: BinanceFutures
             if exc.code not in {-2011, -2013}:
                 log.warning("Could not cancel Futures protection after manual close: trade_id=%s algo_id=%s error=%s",
                             trade["trade_id"][:8], algo_id, exc)
-    _close_trade(settings, trade, client, order, None)
+    _close_trade(settings, trade, client, order, None, "MANUAL")
 
 
 def _reconcile_manual_close(settings: Settings, trade: dict, client: BinanceFuturesDemoClient) -> bool:
@@ -529,7 +530,8 @@ def _sync_futures_demo_trades(settings: Settings) -> None:
             stop_id, target_id = _protection_client_ids(trade)
             stop_algo = _query_algo(client, trade.get("futures_stop_algo_id"), stop_id)
             target_algo = _query_algo(client, trade.get("futures_target_algo_id"), target_id)
-            for current, sibling in ((stop_algo, target_algo), (target_algo, stop_algo)):
+            for current, sibling, exit_reason in ((stop_algo, target_algo, "STOP_LOSS"),
+                                                  (target_algo, stop_algo, "TAKE_PROFIT")):
                 triggered_order_id = current.get("actualOrderId") or current.get("orderId")
                 if current.get("algoStatus") in {"TRIGGERED", "FINISHED"} and triggered_order_id:
                     closed_order = client.order(settings.symbol, order_id=str(triggered_order_id))
@@ -538,7 +540,8 @@ def _sync_futures_demo_trades(settings: Settings) -> None:
                             trade = _cancel_entry_remainder(
                                 settings, trade, client, "Protective exit triggered"
                             )
-                        _close_trade(settings, trade, client, closed_order, str(sibling.get("algoId", "")) or None)
+                        _close_trade(settings, trade, client, closed_order,
+                                     str(sibling.get("algoId", "")) or None, exit_reason)
                         break
         except Exception as exc:
             database.update_trade(settings.database_path, trade_id, last_error=f"Futures protection status check: {exc}")

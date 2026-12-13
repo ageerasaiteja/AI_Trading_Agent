@@ -179,23 +179,25 @@ def _recent_history(force: bool = False) -> dict:
         return _history_cache["data"]
 
 
-def _compact_news(items: list[dict], excluded_urls: set[str] | None = None) -> list[dict]:
-    excluded_urls = excluded_urls or set()
+def _compact_news(items: list[dict]) -> list[dict]:
     compact = []
-    seen = set()
+    seen_titles = set()
+    seen_urls = set()
     for item in items:
         if not isinstance(item, dict) or item.get("fetch_error") or not item.get("title"):
             continue
-        url = item.get("url", "")
-        key = url or f"{item.get('source', '')}:{item.get('title', '')}"
-        if key in seen or url in excluded_urls:
+        url = str(item.get("url") or "").strip()
+        title_key = " ".join(str(item.get("title", "")).casefold().split())
+        if title_key in seen_titles or (url and url in seen_urls):
             continue
-        seen.add(key)
+        seen_titles.add(title_key)
+        if url:
+            seen_urls.add(url)
         compact.append({name: item[name] for name in ("source", "title", "published", "url") if item.get(name)})
     return compact
 
 
-def _compact_export_history(history: dict, current_news_urls: set[str]) -> dict:
+def _compact_export_history(history: dict) -> dict:
     candles = []
     for candle in history.get("hourly_candles", []):
         if not isinstance(candle, dict):
@@ -207,7 +209,6 @@ def _compact_export_history(history: dict, current_news_urls: set[str]) -> dict:
         "window_start": history.get("window_start"),
         "window_end": history.get("window_end"),
         "hourly_candles": candles,
-        "unique_news": _compact_news(history.get("unique_news", []), current_news_urls),
     }
 
 
@@ -507,31 +508,102 @@ async def dashboard_websocket(websocket: WebSocket):
             client_counts.pop(client, None)
 
 
-@app.get("/api/export", dependencies=[Depends(_rate_limit("export", 10, 3600))])
-def export_data(_: str = Depends(require_auth)):
-    now = datetime.now(timezone.utc)
+def _build_market_export(now: datetime) -> dict:
     live = getattr(app.state, "live_market_price", {})
     latest = {"observed_at": getattr(app.state, "analysis_observed_at", None), "market": getattr(app.state, "latest_market_record", {}), "news": getattr(app.state, "latest_news", [])}
     market = {**(latest.get("market") or {}), **live}
-    current_news = _compact_news(latest.get("news", []))
-    current_news_urls = {item["url"] for item in current_news if item.get("url")}
+    history = _recent_history(force=True)
+    # Put freshly collected headlines first so title-based dedup keeps the latest copy.
+    news_last_72_hours = _compact_news([*(latest.get("news", [])), *history.get("unique_news", [])])
     current_market = {
         "observed_at": live.get("observed_at") or latest.get("observed_at"),
         **{name: market[name] for name in ("price", "mark_price", "index_price", "funding_rate", "next_funding_time", "price_change_24h_pct", "high_24h", "low_24h", "quote_volume_24h") if market.get(name) is not None},
     }
-    package = {
-        "schema": "btc-chatgpt-analysis-v1",
+    return {
+        "schema": "btc-chatgpt-analysis-v2",
         "exported_at": now.isoformat(),
         "symbol": settings.symbol,
         "current_market": current_market,
-        "current_news": current_news,
-        "last_3_days": _compact_export_history(_recent_history(force=True), current_news_urls),
+        "news_last_72_hours": news_last_72_hours,
+        "last_3_days": _compact_export_history(history),
     }
+
+
+def _recent_trade_export(now: datetime) -> list[dict]:
+    cutoff = now - timedelta(hours=72)
+    exported = []
+    for trade in database.list_trades(settings.database_path, limit=500):
+        if trade.get("market_type") != "FUTURES" or trade.get("symbol") != settings.symbol:
+            continue
+        try:
+            created = datetime.fromisoformat(str(trade.get("created_at", "")).replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        closed_at = trade.get("closed_at")
+        closed_recently = False
+        if closed_at:
+            try:
+                closed = datetime.fromisoformat(str(closed_at).replace("Z", "+00:00"))
+                if closed.tzinfo is None:
+                    closed = closed.replace(tzinfo=timezone.utc)
+                closed_recently = closed >= cutoff
+            except (TypeError, ValueError):
+                pass
+        is_open_position = not closed_at and float(trade.get("executed_qty") or 0) > 0
+        if created < cutoff and not closed_recently and not is_open_position:
+            continue
+        exported.append({
+            key: value for key, value in {
+                "created_at": trade.get("created_at"),
+                "direction": trade.get("side"),
+                "entry_limit_price": trade.get("entry_price"),
+                "average_fill_price": trade.get("average_entry"),
+                "stop_loss_price": trade.get("stop_loss_price"),
+                "stop_loss_pct": trade.get("stop_loss_pct"),
+                "take_profit_price": trade.get("take_profit_price"),
+                "requested_notional_usdt": trade.get("investment_usdt"),
+                "filled_quantity_btc": trade.get("executed_qty"),
+                "entry_status": trade.get("entry_status"),
+                "protection_status": trade.get("protection_status"),
+                "exit_status": trade.get("exit_status"),
+                "exit_reason": trade.get("exit_reason"),
+                "exit_price": trade.get("exit_price"),
+                "realized_pnl_usdt": trade.get("realized_pnl"),
+                "closed_at": closed_at,
+                "is_open_position": is_open_position,
+            }.items() if value is not None
+        })
+    return exported
+
+
+@app.get("/api/export", dependencies=[Depends(_rate_limit("export", 10, 3600))])
+def export_data(_: str = Depends(require_auth)):
+    now = datetime.now(timezone.utc)
+    package = _build_market_export(now)
     filename = f"btc_analysis_{now:%Y-%m-%d}.json"
-    return JSONResponse(
-        package,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    return JSONResponse(package, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/export/trade-review", dependencies=[Depends(_rate_limit("trade_review_export", 10, 3600))])
+def export_trade_review(_: str = Depends(require_auth)):
+    now = datetime.now(timezone.utc)
+    package = _build_market_export(now)
+    package["schema"] = "btc-chatgpt-trade-review-v2"
+    package["recent_trades_window_hours"] = 72
+    package["recent_trades"] = _recent_trade_export(now)
+    package["trade_rules"] = {
+        "market": "BTCUSDT USDⓈ-M Futures Demo",
+        "maximum_leverage": 1,
+        "maximum_stop_loss_distance_pct": 0.5,
+        "maximum_new_trades_per_calendar_day": 1,
+        "calendar_timezone": settings.dashboard_timezone,
+        "hold_is_allowed": True,
+        "cooldown_after_three_consecutive_stop_loss_days": 3,
+    }
+    filename = f"btc_trade_review_{now:%Y-%m-%d}.json"
+    return JSONResponse(package, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.post("/api/trades", status_code=201, dependencies=[Depends(require_csrf), Depends(_rate_limit("trade_submit", 5, 60))])
