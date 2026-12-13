@@ -20,7 +20,6 @@ from . import database
 from .config import Settings
 from .history import load_recent_history, read_recent_records
 from .main import collector_loop
-from .orders import sync_demo_trades
 from .futures_orders import close_futures_demo_trade, submit_futures_demo_trade, sync_futures_demo_trades
 from .futures_stream import futures_user_stream_loop
 from .binance_futures_demo import BinanceFuturesDemoClient, BinanceFuturesError
@@ -216,9 +215,10 @@ def _dashboard_data() -> dict:
     latest = {"observed_at": getattr(app.state, "analysis_observed_at", None), "market": getattr(app.state, "latest_market_record", {}), "news": getattr(app.state, "latest_news", []), "error": getattr(app.state, "collection_error", None)}
     live = getattr(app.state, "live_market_price", {})
     trades = database.list_trades(settings.database_path)
+    futures_trades = [item for item in trades if item.get("market_type") == "FUTURES"]
     pnl_periods = database.realized_pnl_periods(settings.database_path, settings.dashboard_timezone)
-    active = [item for item in trades if not item.get("closed_at") and (item.get("entry_status") not in {"REJECTED", "CANCELED", "EXPIRED"} or float(item.get("executed_qty") or 0) > 0)]
-    open_positions = [item for item in trades if not item.get("closed_at") and float(item.get("executed_qty") or 0) > 0]
+    active = [item for item in futures_trades if not item.get("closed_at") and (item.get("entry_status") not in {"REJECTED", "CANCELED", "EXPIRED"} or float(item.get("executed_qty") or 0) > 0)]
+    open_positions = [item for item in futures_trades if not item.get("closed_at") and float(item.get("executed_qty") or 0) > 0]
     market_data = {**(latest.get("market") or {}), **live}
     current_price = market_data.get("mark_price", market_data.get("price"))
     unrealized_pnl = None
@@ -241,7 +241,7 @@ def _dashboard_data() -> dict:
         "trades": trades,
         "pnl_periods": pnl_periods,
         "summary": {
-            "trade_count": len(trades), "active_count": len(active),
+            "trade_count": len(futures_trades), "active_count": len(active),
             "open_position_count": len(open_positions),
             "unrealized_pnl_usdt": round(unrealized_pnl, 8) if unrealized_pnl is not None else None,
             "closed_count": pnl_periods["closed_count"], "wins": pnl_periods["wins"],
@@ -338,7 +338,6 @@ async def shutdown() -> None:
 async def _trade_tracker_loop() -> None:
     while True:
         try:
-            await asyncio.to_thread(sync_demo_trades, settings)
             await asyncio.to_thread(sync_futures_demo_trades, settings)
         except Exception:
             log.exception("Demo order tracking pass failed")
@@ -585,30 +584,21 @@ def cancel_entry(trade_id: str, _: str = Depends(require_auth)):
         raise HTTPException(status_code=404, detail="Trade not found")
     if trade["entry_status"] not in {"NEW", "PARTIALLY_FILLED", "SUBMITTING", "UNKNOWN"}:
         raise HTTPException(status_code=409, detail="Entry order is no longer cancelable")
-    if trade.get("market_type") == "FUTURES":
-        if not settings.binance_futures_demo_api_key or not settings.binance_futures_demo_api_secret:
-            raise HTTPException(status_code=503, detail="Binance Futures Demo API keys are not configured")
-        try:
-            result = BinanceFuturesDemoClient(settings.binance_futures_demo_api_key, settings.binance_futures_demo_api_secret).cancel_order(settings.symbol, trade["entry_client_id"])
-            executed = Decimal(result.get("executedQty", str(trade.get("executed_qty") or 0)))
-            quote = Decimal(result.get("cumQuote", str(trade.get("quote_qty") or 0)))
-            average = quote / executed if executed else None
-            database.update_trade(settings.database_path, trade_id,
-                entry_status=result.get("status", "CANCELED"), executed_qty=float(executed),
-                quote_qty=float(quote), average_entry=float(average) if average is not None else None,
-                last_error=None)
-            return {"trade": database.get_trade(settings.database_path, trade_id)}
-        except BinanceFuturesError as exc:
-            database.update_trade(settings.database_path, trade_id, last_error=str(exc))
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-    from .binance_demo import BinanceDemoClient, BinanceDemoError
-    if not settings.binance_demo_api_key or not settings.binance_demo_api_secret:
-        raise HTTPException(status_code=503, detail="Legacy Spot Demo API keys are not configured to cancel this historical order")
+    if trade.get("market_type") != "FUTURES":
+        raise HTTPException(status_code=409, detail="This legacy trade is not managed by the Futures-only application")
+    if not settings.binance_futures_demo_api_key or not settings.binance_futures_demo_api_secret:
+        raise HTTPException(status_code=503, detail="Binance Futures Demo API keys are not configured")
     try:
-        result = BinanceDemoClient(settings.binance_demo_api_key, settings.binance_demo_api_secret).cancel_order(settings.symbol, trade["entry_client_id"])
-        database.update_trade(settings.database_path, trade_id, entry_status=result.get("status", "CANCELED"), last_error=None)
+        result = BinanceFuturesDemoClient(settings.binance_futures_demo_api_key, settings.binance_futures_demo_api_secret).cancel_order(settings.symbol, trade["entry_client_id"])
+        executed = Decimal(result.get("executedQty", str(trade.get("executed_qty") or 0)))
+        quote = Decimal(result.get("cumQuote", str(trade.get("quote_qty") or 0)))
+        average = quote / executed if executed else None
+        database.update_trade(settings.database_path, trade_id,
+            entry_status=result.get("status", "CANCELED"), executed_qty=float(executed),
+            quote_qty=float(quote), average_entry=float(average) if average is not None else None,
+            last_error=None)
         return {"trade": database.get_trade(settings.database_path, trade_id)}
-    except BinanceDemoError as exc:
+    except BinanceFuturesError as exc:
         database.update_trade(settings.database_path, trade_id, last_error=str(exc))
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

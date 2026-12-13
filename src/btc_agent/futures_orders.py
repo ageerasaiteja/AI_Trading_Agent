@@ -502,15 +502,13 @@ def _sync_futures_demo_trades(settings: Settings) -> None:
 
         if float(trade.get("executed_qty") or 0) <= 0:
             continue
-        # Recover Futures rows previously misclassified by the old Spot tracker.
-        # That handler recorded this exact BTC-balance error without placing an OCO.
-        if (trade.get("market_type") == "FUTURES"
-                and trade.get("protection_status") == "ERROR"
+        # Retry this known stale error on the Futures API. Older app builds
+        # could record it against a Futures row without placing protection.
+        if (trade.get("protection_status") == "ERROR"
                 and trade.get("last_error") == "No free BTC is available for the protective exit order"):
             database.update_trade(settings.database_path, trade_id,
                                   protection_status="NOT_SUBMITTED", last_error=None)
             trade = database.get_trade(settings.database_path, trade_id) or trade
-
         if (trade["entry_status"] in (FINAL_ENTRY | {"PARTIALLY_FILLED"})
                 and trade["protection_status"] in {"NOT_SUBMITTED", "SUBMITTING", "UNKNOWN"}):
             # Unknown network/server outcomes are retried only after idempotent client-ID reconciliation.

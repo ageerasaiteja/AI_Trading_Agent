@@ -57,11 +57,11 @@ function TradeHistory({ trades, markPrice, refresh }) {
           ? 'PARTIAL · REMAINDER CANCELED'
           : trade.entry_status;
         const canClose = trade.market_type === 'FUTURES' && !trade.closed_at && Number(trade.executed_qty) > 0 && trade.protection_status === 'ACTIVE';
-        const pendingEntry = ['NEW', 'PARTIALLY_FILLED', 'SUBMITTING', 'UNKNOWN'].includes(trade.entry_status);
+        const pendingEntry = trade.market_type === 'FUTURES' && ['NEW', 'PARTIALLY_FILLED', 'SUBMITTING', 'UNKNOWN'].includes(trade.entry_status);
         const pendingClose = ['SUBMITTING', 'UNKNOWN', 'NEW', 'PARTIALLY_FILLED'].includes(trade.exit_status);
         return <tr key={trade.trade_id}>
           <td data-label="Created">{fmtTime(trade.created_at)}</td>
-          <td data-label="Direction"><Status value={trade.side === 'SHORT' ? 'SHORT' : 'LONG'}/><span className="cell-note">{trade.market_type === 'FUTURES' ? 'Futures · 1×' : 'Historical Spot'}</span></td>
+          <td data-label="Direction"><Status value={trade.side === 'SHORT' ? 'SHORT' : 'LONG'}/><span className="cell-note">{trade.market_type === 'FUTURES' ? 'Futures · 1×' : 'Archived legacy record'}</span></td>
           <td data-label="Average fill / limit">${usd(trade.average_entry || trade.entry_price)}{trade.average_entry && <span className="cell-note">Limit ${usd(trade.entry_price)}</span>}{trade.entry_status === 'NEW' && trade.entry_expires_at && <span className="cell-note">Expires {fmtTime(trade.entry_expires_at)}</span>}</td>
           <td data-label="Position notional">${usd(filledNotional ?? requestedNotional)}<span className="cell-note">{filledQty > 0 ? `Filled · requested $${usd(requestedNotional)}` : 'Requested notional'}</span></td>
           <td data-label="Live P&L USDT">{pnl == null ? '—' : <><span className={pnl > 0 ? 'positive' : pnl < 0 ? 'negative' : ''}>{pnl > 0 ? '+' : pnl < 0 ? '−' : ''}${usd(Math.abs(pnl))}</span><span className="cell-note">Mark ${usd(markPrice)}</span></>}</td>

@@ -1,5 +1,6 @@
 """SQLite persistence for demo orders."""
 from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -14,11 +15,19 @@ TRADE_FIELDS = {
 }
 
 
+@contextmanager
 def _connect(path: str):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=15)
     connection.row_factory = sqlite3.Row
-    return connection
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def init_db(path: str) -> None:
@@ -39,7 +48,7 @@ def init_db(path: str) -> None:
         columns = {row[1] for row in db.execute("PRAGMA table_info(demo_trades)")}
         if "investment_usdt" not in columns:
             db.execute("ALTER TABLE demo_trades ADD COLUMN investment_usdt REAL NOT NULL DEFAULT 0")
-        for name, declaration in (("market_type", "TEXT NOT NULL DEFAULT 'SPOT'"),
+        for name, declaration in (("market_type", "TEXT NOT NULL DEFAULT 'LEGACY'"),
                                   ("futures_stop_algo_id", "TEXT"),
                                   ("futures_target_algo_id", "TEXT"),
                                   ("futures_position_side", "TEXT"),
@@ -136,7 +145,7 @@ def realized_pnl_periods(path: str, timezone_name: str = "Asia/Kolkata") -> dict
             COALESCE(SUM(realized_pnl), 0) AS total,
             COUNT(*) AS closed_count,
             COALESCE(SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END), 0) AS wins
-            FROM demo_trades WHERE realized_pnl IS NOT NULL""", params).fetchone()
+            FROM demo_trades WHERE market_type='FUTURES' AND realized_pnl IS NOT NULL""", params).fetchone()
     return {
         "today": round(float(row["today"]), 8),
         "week": round(float(row["week"]), 8),

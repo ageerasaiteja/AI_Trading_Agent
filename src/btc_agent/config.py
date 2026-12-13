@@ -25,8 +25,6 @@ class Settings:
     dashboard_timezone: str = "Asia/Kolkata"
     trade_poll_seconds: int = 2
     partial_fill_grace_seconds: int = 30
-    binance_demo_api_key: str = ""
-    binance_demo_api_secret: str = ""
     binance_futures_demo_api_key: str = ""
     binance_futures_demo_api_secret: str = ""
 
@@ -54,8 +52,6 @@ class Settings:
             dashboard_timezone=os.getenv("DASHBOARD_TIMEZONE", "Asia/Kolkata"),
             trade_poll_seconds=max(1, int(os.getenv("TRADE_POLL_SECONDS", "2"))),
             partial_fill_grace_seconds=max(0, min(3600, int(os.getenv("PARTIAL_FILL_GRACE_SECONDS", "30")))),
-            binance_demo_api_key=os.getenv("BINANCE_DEMO_API_KEY", ""),
-            binance_demo_api_secret=os.getenv("BINANCE_DEMO_API_SECRET", ""),
             binance_futures_demo_api_key=os.getenv("BINANCE_FUTURES_DEMO_API_KEY", ""),
             binance_futures_demo_api_secret=os.getenv("BINANCE_FUTURES_DEMO_API_SECRET", ""),
         )

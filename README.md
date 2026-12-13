@@ -5,7 +5,7 @@ A single-process BTCUSDT market and news monitor with a password-protected React
 ## How the workflow works
 
 1. The backend polls Binance last and mark prices every two seconds by default and streams them to the dashboard over one authenticated WebSocket. It collects RSS headlines every 120 seconds and saves compact analysis data (hourly market observations, closed hourly candles, and unique news) rather than writing a full market response on every price tick. Analysis snapshots are capped to one per hour; `ANALYSIS_SNAPSHOT_INTERVAL_SECONDS` controls the market data refresh used for this context (default 300 seconds).
-2. Export **72h data**, attach the JSON to the custom GPT instructions in `chatgpt/BTC_SPOT_DEMO_GPT.md`, and review its suggested direction and levels.
+2. Export **72h data**, attach the JSON to the custom GPT instructions in `chatgpt/BTC_FUTURES_DEMO_GPT.md`, and review its suggested direction and levels.
 3. Paste the GPT's `BTC1|LONG|entry|stop|target` or `BTC1|SHORT|entry|stop|target` token into the dashboard to prefill direction and prices. Enter the USDT position notional, review the expiry and risk estimate, then confirm manually. Quantity is calculated from notional and entry then rounded down to Binance's Futures quantity increment. A token never submits an order by itself.
 4. The service respects the account's existing One-way or Hedge position mode, sets BTCUSDT to isolated margin and 1× leverage before a new entry, and permits only one BTCUSDT position/order set at a time. It refuses to submit if Binance reports an existing BTCUSDT position or open order.
 5. Each limit entry is sent with Binance GTD expiry (15 minutes, 1 hour, 4 hours, or 24 hours; 1 hour by default). On a partial fill, the app immediately protects the acquired position and leaves the remaining entry open for `PARTIAL_FILL_GRACE_SECONDS` (30 seconds by default). If the remainder is still open after the grace period, it is canceled and the acquired position stays protected. A manual close or triggered TP/SL cancels any still-open entry remainder first, so it cannot fill later and reopen the position. The app uses the Futures user-data WebSocket for prompt order updates and reconciles state through REST every two seconds as a backup. After a fill, it places separate mark-price `STOP_MARKET` and `TAKE_PROFIT_MARKET` close-position algo orders. SQLite stores order IDs and trade status.
@@ -14,7 +14,7 @@ The app's stop and target are separate conditional orders, not an exchange-linke
 
 The entered USDT value is position notional. At 1×, initial margin is approximately equal to that notional plus fees. Futures still has funding fees and liquidation risk, even at 1×. A stop is a trigger, not a guaranteed exit price; actual fills can be worse. The 0.5% rule limits the trigger distance from entry, not the maximum realized loss.
 
-The service does not call OpenAI. ChatGPT analysis is manual; no OpenAI API key is needed. Existing Spot Demo rows in SQLite remain labeled as historical Spot trades and the Spot tracker uses the old Spot Demo keys only to reconcile those rows. This change does not migrate or cancel existing Binance Spot orders or positions.
+The service does not call OpenAI. ChatGPT analysis is manual; no OpenAI API key is needed. Historical records from earlier app versions remain in SQLite as read-only legacy records; the Futures-only app does not manage any older exchange orders.
 
 ## Safety and access control
 
@@ -37,7 +37,7 @@ cp .env.example .env
 nano .env
 ```
 
-Set a long `DASHBOARD_PASSWORD` and an independent random `JWT_SECRET` (both are required; the app does not derive one from the other). Create Binance Demo Trading Futures API credentials and place them in the `BINANCE_FUTURES_DEMO_*` variables. The `BINANCE_DEMO_*` variables are only for old Spot records. Keep trading keys limited to the permissions needed for demo futures trading.
+Set a long `DASHBOARD_PASSWORD` and an independent random `JWT_SECRET` (both are required; the app does not derive one from the other). Create Binance Demo Trading Futures API credentials and place them in the `BINANCE_FUTURES_DEMO_*` variables. Keep trading keys limited to the permissions needed for demo futures trading.
 
 Start locally on the VM:
 
