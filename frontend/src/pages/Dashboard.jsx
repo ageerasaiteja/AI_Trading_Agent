@@ -10,32 +10,61 @@ import { parseTradeToken } from '../lib/tradeToken.js';
 function Dashboard() {
   const [data, setData] = useState(null), [loadError, setLoadError] = useState('');
   const [liveMarket, setLiveMarket] = useState(null), [livePriceError, setLivePriceError] = useState('');
-  const priceRequestInFlight = useRef(false);
+  const [socketState, setSocketState] = useState('connecting');
+  const socketRef = useRef(null);
   const [form, setForm] = useState({ direction: 'LONG', entry: '', amount: '', stop: '', target: '', expiryMinutes: '60', confirm: false });
   const [tradeToken, setTradeToken] = useState(''), [tokenStatus, setTokenStatus] = useState('');
   const [formMessage, setFormMessage] = useState(''), [submitting, setSubmitting] = useState(false);
   const [usdInrRate, setUsdInrRate] = useState(null), [usdInrDate, setUsdInrDate] = useState(null);
-  const refresh = useCallback(async () => {
-    try { const response = await fetch('/api/dashboard', { cache: 'no-store' }); if (response.status === 401) { window.location.assign('/login'); return; } if (!response.ok) throw new Error(await response.text()); setData(await response.json()); setLoadError(''); }
-    catch (err) { setLoadError(`Dashboard refresh failed: ${err.message}`); }
-  }, []);
-  const refreshLivePrice = useCallback(async () => {
-    if (priceRequestInFlight.current) return;
-    priceRequestInFlight.current = true;
-    try {
-      const response = await fetch('/api/market/price', { cache: 'no-store' });
-      if (response.status === 401) { window.location.assign('/login'); return; }
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setLiveMarket(await response.json()); setLivePriceError('');
-    } catch (err) { setLivePriceError(err.message); }
-    finally { priceRequestInFlight.current = false; }
+  const refresh = useCallback(() => {
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'refresh' }));
   }, []);
   const refreshFxRate = useCallback(async () => {
     try { const response = await fetch('https://open-rates.currencyfreaks.com/rates?base=USD', { cache: 'no-store' }); if (!response.ok) throw new Error(`HTTP ${response.status}`); const body = await response.json(), rate = Number(body.rates?.INR); if (!Number.isFinite(rate) || rate <= 0) throw new Error('INR rate missing'); setUsdInrRate(rate); setUsdInrDate(body.date || 'date unavailable'); }
     catch { setUsdInrRate(null); setUsdInrDate(null); }
   }, []);
-  useEffect(() => { refresh(); refreshFxRate(); const dashboardTimer = window.setInterval(refresh, 10000), fxTimer = window.setInterval(refreshFxRate, 6 * 60 * 60 * 1000); return () => { window.clearInterval(dashboardTimer); window.clearInterval(fxTimer); }; }, [refresh, refreshFxRate]);
-  useEffect(() => { refreshLivePrice(); const timer = window.setInterval(refreshLivePrice, 2000); return () => window.clearInterval(timer); }, [refreshLivePrice]);
+  useEffect(() => {
+    refreshFxRate();
+    const fxTimer = window.setInterval(refreshFxRate, 6 * 60 * 60 * 1000);
+    let stopped = false, retryTimer, retryDelay = 1000;
+    function connect() {
+      if (stopped) return;
+      setSocketState('connecting');
+      const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(`${scheme}//${window.location.host}/api/ws`);
+      socketRef.current = socket;
+      socket.onopen = () => { retryDelay = 1000; setSocketState('connected'); setLoadError(''); };
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          if (message.type === 'auth_error') { window.location.assign('/login'); return; }
+          if (message.type === 'dashboard') { setData(message.data); setLoadError(''); }
+          else if (message.type === 'market_price') { setLiveMarket(message.data); setLivePriceError(''); }
+          else if (message.type === 'news') setData((previous) => previous ? { ...previous, news: message.data } : previous);
+          else if (message.type === 'collector_error') setLivePriceError(message.data?.message || 'Collector temporarily unavailable');
+        } catch { setLoadError('Received an invalid dashboard update.'); }
+      };
+      socket.onerror = () => setSocketState('reconnecting');
+      socket.onclose = (event) => {
+        if (stopped) return;
+        if (event.code === 4401) { window.location.assign('/login'); return; }
+        setSocketState('reconnecting');
+        if (event.code === 4429) { retryDelay = Math.max(retryDelay, 30000); setLoadError('Dashboard connection limit reached; retrying shortly…'); }
+        else setLoadError('Dashboard connection lost; reconnecting…');
+        retryTimer = window.setTimeout(connect, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30000);
+      };
+    }
+    connect();
+    return () => {
+      stopped = true;
+      window.clearInterval(fxTimer);
+      window.clearTimeout(retryTimer);
+      socketRef.current?.close();
+      socketRef.current = null;
+    };
+  }, [refreshFxRate]);
 
   const market = { ...(data?.market_data || {}), ...(liveMarket || {}) }, summary = data?.summary || {}, configured = Boolean(data?.demo_api_configured), stream = data?.order_stream || {};
   const entry = Number(form.entry), amount = Number(form.amount), stop = Number(form.stop), target = Number(form.target), estimatedQty = entry > 0 && amount > 0 ? amount / entry : 0;
@@ -81,7 +110,7 @@ function Dashboard() {
 
   return <><header className="topbar"><div className="brand"><div className="coin">₿</div><div><h1>BTC Demo Desk</h1><div className="muted">Market monitor · manual trade review</div></div></div><div className="toolbar"><span className="mode-pill">BINANCE FUTURES DEMO · 1×</span><a className="button primary" href="/api/export">Export 72h data</a><button className="button" onClick={logout}>Sign out</button></div></header>
     <main className="page-shell"><div className={`notice ${data?.collection_error || loadError ? 'warning' : ''}`}>{loadError || (data?.collection_error ? `Last collector error: ${data.collection_error}` : 'Collector is running. New orders go only to Binance USDⓈ-M Futures Demo with isolated margin and 1× leverage.')}</div><div className={`notice ${stream.state === 'connected' ? '' : 'warning'}`}>Binance order stream: {stream.state || 'starting'}{stream.state === 'connected' ? ` · REST backup checks every ${data?.trade_poll_seconds ?? 2}s` : ` · REST backup remains active${stream.retry_in_seconds ? ` · reconnecting in ${stream.retry_in_seconds}s` : ''}`}{stream.last_event_at ? ` · last order event ${fmtTime(stream.last_event_at)}` : ''}</div>
-      <section className="metric-grid"><Metric label="BTC / USDT Futures · Last price" value={market.price == null ? '—' : `$${usd(market.price)}`} detail={`${livePriceError ? 'Live refresh delayed · ' : ''}${market.mark_price != null ? `Mark $${usd(market.mark_price)} · ` : ''}${market.observed_at ? `updated ${fmtTime(market.observed_at)}` : 'Waiting for first collection'}`}/><Metric label="24h change" value={market.price_change_24h_pct == null ? '—' : `${Number(market.price_change_24h_pct).toFixed(2)}%`} detail={`${market.low_24h != null ? `24h range $${usd(market.low_24h)} – $${usd(market.high_24h)}` : '24h range —'}${market.funding_rate != null ? ` · funding ${(Number(market.funding_rate) * 100).toFixed(4)}%` : ''}`} tone={Number(market.price_change_24h_pct) < 0 ? 'negative' : 'positive'}/><Metric label="Open BTC positions" value={summary.open_position_count ?? summary.active_count ?? '—'} detail={openPnl == null ? 'Unrealized P&L unavailable' : `Gross unrealized at mark: ${openPnl > 0 ? '+' : openPnl < 0 ? '−' : ''}$${usd(Math.abs(openPnl))} USDT · fees excluded`} tone={openPnl > 0 ? 'positive' : openPnl < 0 ? 'negative' : ''}/><Metric label="Closed demo trades" value={summary.closed_count ?? '—'} detail={`${summary.wins ?? 0} winning trades`}/></section>
+      <div className={`notice ${socketState === 'connected' ? '' : 'warning'}`}>Dashboard live connection: {socketState} · BTC price updates are streamed by the backend</div><section className="metric-grid"><Metric label="BTC / USDT Futures · Last price" value={market.price == null ? '—' : `$${usd(market.price)}`} detail={`${livePriceError ? 'Live refresh delayed · ' : ''}${market.mark_price != null ? `Mark $${usd(market.mark_price)} · ` : ''}${market.observed_at ? `updated ${fmtTime(market.observed_at)}` : 'Waiting for first collection'}`}/><Metric label="24h change" value={market.price_change_24h_pct == null ? '—' : `${Number(market.price_change_24h_pct).toFixed(2)}%`} detail={`${market.low_24h != null ? `24h range $${usd(market.low_24h)} – $${usd(market.high_24h)}` : '24h range —'}${market.funding_rate != null ? ` · funding ${(Number(market.funding_rate) * 100).toFixed(4)}%` : ''}`} tone={Number(market.price_change_24h_pct) < 0 ? 'negative' : 'positive'}/><Metric label="Open BTC positions" value={summary.open_position_count ?? summary.active_count ?? '—'} detail={openPnl == null ? 'Unrealized P&L unavailable' : `Gross unrealized at mark: ${openPnl > 0 ? '+' : openPnl < 0 ? '−' : ''}$${usd(Math.abs(openPnl))} USDT · fees excluded`} tone={openPnl > 0 ? 'positive' : openPnl < 0 ? 'negative' : ''}/><Metric label="Closed demo trades" value={summary.closed_count ?? '—'} detail={`${summary.wins ?? 0} winning trades`}/></section>
       <PnlPanel periods={data?.pnl_periods} rate={usdInrRate} rateDate={usdInrDate}/>
       <section className="primary-grid"><Chart rows={data?.history?.hourly_market_observations || []}/><section className="card panel trade-panel"><div className="section-heading"><h2>Prepare a demo trade</h2><span className="status">ISOLATED · 1×</span></div>
         <div className={`hint ${configured ? '' : 'hint-warning'}`}>{configured ? 'Futures Demo API keys configured. Trading is fixed to BTCUSDT, isolated margin and 1× leverage.' : 'Add BINANCE_FUTURES_DEMO_API_KEY and BINANCE_FUTURES_DEMO_API_SECRET to .env to enable order submission.'}</div>

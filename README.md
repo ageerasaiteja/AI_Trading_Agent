@@ -4,7 +4,7 @@ A single-process BTCUSDT market and news monitor with a password-protected React
 
 ## How the workflow works
 
-1. The service collects BTC market data every ten seconds and RSS headlines every 120 seconds by default, saving UTC date-based JSONL snapshots.
+1. The backend polls Binance last and mark prices every two seconds by default and streams them to the dashboard over one authenticated WebSocket. It collects RSS headlines every 120 seconds and saves compact analysis data (hourly market observations, closed hourly candles, and unique news) rather than writing a full market response on every price tick. Analysis snapshots are capped to one per hour; `ANALYSIS_SNAPSHOT_INTERVAL_SECONDS` controls the market data refresh used for this context (default 300 seconds).
 2. Export **72h data**, attach the JSON to the custom GPT instructions in `chatgpt/BTC_SPOT_DEMO_GPT.md`, and review its suggested direction and levels.
 3. Paste the GPT's `BTC1|LONG|entry|stop|target` or `BTC1|SHORT|entry|stop|target` token into the dashboard to prefill direction and prices. Enter the USDT position notional, review the expiry and risk estimate, then confirm manually. Quantity is calculated from notional and entry then rounded down to Binance's Futures quantity increment. A token never submits an order by itself.
 4. The service respects the account's existing One-way or Hedge position mode, sets BTCUSDT to isolated margin and 1× leverage before a new entry, and permits only one BTCUSDT position/order set at a time. It refuses to submit if Binance reports an existing BTCUSDT position or open order.
@@ -22,6 +22,7 @@ The service does not call OpenAI. ChatGPT analysis is manual; no OpenAI API key 
 - Futures keys are read only from `BINANCE_FUTURES_DEMO_API_KEY` and `BINANCE_FUTURES_DEMO_API_SECRET` in `.env`. Do not commit `.env` or paste API secrets into ChatGPT.
 - The dashboard password and JWT secret are not hardcoded. The service refuses sign-in if `DASHBOARD_PASSWORD` is unset.
 - Dashboard, export, health, trade submission, cancellation and logout require a valid JWT cookie; state-changing routes also require a matching CSRF token. `/api/login` and the login page are public by necessity. Login attempts are throttled per client IP.
+- Core API rate limits are per client and in process: login allows 5 failed attempts per 15 minutes; CSRF 30/minute; dashboard and cached price 60/minute; export 10/hour; order submission 5/minute; cancellation 20/minute; health 30/minute. The dashboard WebSocket accepts at most two connections per client, eight total, and ten refresh messages per minute per connection.
 - Swagger/OpenAPI routes are disabled. The service binds to localhost by default; use an SSH tunnel instead of exposing the dashboard directly to the internet.
 - Exchange account checks refuse a new trade if a BTCUSDT position or order is already present. Do not change BTCUSDT leverage or margin type, or place manual BTCUSDT Futures orders while an app-managed Futures trade is active.
 - The one-trade-per-day and losing-streak cooldown rules are not implemented.
@@ -73,7 +74,9 @@ The build writes the self-contained dashboard and login pages to `src/btc_agent/
 
 ## Operational limitations
 
-- Market monitoring and order/account APIs use Binance USDⓈ-M Futures Demo data. The dashboard refreshes last and mark prices every two seconds; saved collection snapshots still follow `POLL_INTERVAL_SECONDS`.
+- The dashboard opens one same-origin authenticated WebSocket. It reconnects with backoff and sends dashboard snapshots every ten seconds over that connection; live price data is pushed on each backend poll. Vite forwards WebSocket traffic during local development.
+- `POLL_INTERVAL_SECONDS` controls the backend live price loop. `ANALYSIS_SNAPSHOT_INTERVAL_SECONDS` controls market context collection (minimum 60 seconds, default 300); market context is persisted at most hourly, and expired daily files are pruned while retaining four UTC dates for the rolling 72-hour export. `NEWS_POLL_INTERVAL_SECONDS` controls RSS polling (default 120 seconds).
+- Market monitoring and order/account APIs use Binance USDⓈ-M Futures Demo data. Saved data contains hourly observations, newly closed candles and unique news only.
 - The user-data WebSocket reconnects with backoff, renews its listen key, and reconciles through REST on each reconnect. Binance closes a stream connection after 24 hours, so scheduled reconnection is expected. REST polling remains active every two seconds as a fallback.
 - Entry is a limit order. Protection is submitted after a fill is detected; even with WebSocket notifications there can be a brief unprotected interval while the app reacts and Binance accepts the protective orders.
 - The app calculates gross P&L from average fills and does not subtract commissions, funding, or slippage.

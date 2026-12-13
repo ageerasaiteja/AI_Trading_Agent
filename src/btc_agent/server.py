@@ -3,24 +3,22 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hmac
-import json
 import logging
 from pathlib import Path
 import secrets
 import threading
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 import jwt
 from pydantic import BaseModel, Field
 
 from . import database
 from .config import Settings
-from .history import daily_log_path, load_recent_history
-from .feeds import fetch_live_price
+from .history import load_recent_history, read_recent_records
 from .main import collector_loop
 from .orders import sync_demo_trades
 from .futures_orders import submit_futures_demo_trade, sync_futures_demo_trades
@@ -55,6 +53,62 @@ _login_attempts: dict[str, deque[float]] = defaultdict(deque)
 _login_attempts_lock = threading.Lock()
 LOGIN_ATTEMPT_WINDOW_SECONDS = 900
 LOGIN_MAX_ATTEMPTS = 5
+
+
+class SlidingWindowRateLimiter:
+    """Small bounded in-process limiter keyed by route and trusted client address."""
+
+    def __init__(self, max_keys: int = 8192) -> None:
+        self._events: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+        self._windows: dict[str, int] = {}
+        self._lock = threading.Lock()
+        self._max_keys = max_keys
+        self._last_cleanup = 0.0
+
+    def check(self, bucket: str, client: str, limit: int, window_seconds: int) -> None:
+        now = time.monotonic()
+        key = (bucket, client)
+        with self._lock:
+            if now - self._last_cleanup >= 60:
+                for old_key, events in list(self._events.items()):
+                    bucket_window = self._windows.get(old_key[0], window_seconds)
+                    while events and now - events[0] >= bucket_window:
+                        events.popleft()
+                    if not events:
+                        self._events.pop(old_key, None)
+                self._last_cleanup = now
+            self._windows[bucket] = window_seconds
+            events = self._events.get(key)
+            if events is None:
+                if len(self._events) >= self._max_keys:
+                    raise HTTPException(status_code=429, detail="Rate limiter is temporarily full; try again shortly")
+                events = deque()
+                self._events[key] = events
+            while events and now - events[0] >= window_seconds:
+                events.popleft()
+            if len(events) >= limit:
+                retry_after = max(1, int(window_seconds - (now - events[0])))
+                raise HTTPException(status_code=429, detail="Too many requests; try again later",
+                                    headers={"Retry-After": str(retry_after)})
+            events.append(now)
+            self._events.move_to_end(key)
+
+
+_api_rate_limiter = SlidingWindowRateLimiter()
+
+
+def _rate_limit(bucket: str, limit: int, window_seconds: int):
+    def dependency(request: Request, _: str = Depends(require_auth)) -> None:
+        client = request.client.host if request.client else "unknown"
+        _api_rate_limiter.check(bucket, client, limit, window_seconds)
+    return dependency
+
+
+def _rate_limit_public(bucket: str, limit: int, window_seconds: int):
+    def dependency(request: Request) -> None:
+        client = request.client.host if request.client else "unknown"
+        _api_rate_limiter.check(bucket, client, limit, window_seconds)
+    return dependency
 
 
 def _check_login_rate_limit(client_host: str) -> None:
@@ -94,6 +148,14 @@ def require_auth(request: Request) -> str:
     token = request.cookies.get("access_token", "")
     if not token or not settings.jwt_secret:
         raise HTTPException(status_code=401, detail="Sign in required")
+    payload = _decode_session_token(token)
+    return payload["sub"]
+
+
+
+def _decode_session_token(token: str) -> dict:
+    if not settings.jwt_secret:
+        raise HTTPException(status_code=503, detail="Dashboard authentication is not configured")
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"], options={"require": ["exp", "iat", "sub"]})
     except jwt.PyJWTError as exc:
@@ -101,8 +163,7 @@ def require_auth(request: Request) -> str:
     username = payload.get("sub")
     if not isinstance(username, str) or not hmac.compare_digest(username, settings.dashboard_user):
         raise HTTPException(status_code=401, detail="Session expired or invalid")
-    return username
-
+    return payload
 
 def require_csrf(request: Request, token: str | None = Header(default=None, alias="X-CSRF-Token")) -> None:
     cookie_token = request.cookies.get("csrf_token", "")
@@ -110,33 +171,11 @@ def require_csrf(request: Request, token: str | None = Header(default=None, alia
         raise HTTPException(status_code=403, detail="Missing or invalid CSRF token")
 
 
-def _latest_record() -> dict | None:
-    configured = Path(settings.output_path)
-    directory = configured.parent if configured.suffix.lower() == ".jsonl" else configured
-    stem = configured.stem if configured.suffix.lower() == ".jsonl" else "agent_log"
-    paths = list(directory.glob(f"{stem}_*.jsonl"))
-    if configured.suffix.lower() == ".jsonl" and configured.exists():
-        paths.append(configured)
-    for path in sorted(set(paths), key=lambda item: item.stat().st_mtime, reverse=True):
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-            for line in reversed(lines[-500:]):
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if record.get("market"):
-                    return record
-        except OSError:
-            continue
-    return None
-
-
 def _recent_history(force: bool = False) -> dict:
     with _history_lock:
         if force or _history_cache["data"] is None or time.monotonic() >= _history_cache["expires"]:
             _history_cache["data"] = load_recent_history(settings.output_path, datetime.now(timezone.utc), days=3)
-            _history_cache["expires"] = time.monotonic() + 60
+            _history_cache["expires"] = time.monotonic() + 1800
         return _history_cache["data"]
 
 
@@ -173,12 +212,13 @@ def _compact_export_history(history: dict, current_news_urls: set[str]) -> dict:
 
 
 def _dashboard_data() -> dict:
-    latest = _latest_record() or {}
+    latest = {"observed_at": getattr(app.state, "analysis_observed_at", None), "market": getattr(app.state, "latest_market_record", {}), "news": getattr(app.state, "latest_news", []), "error": getattr(app.state, "collection_error", None)}
+    live = getattr(app.state, "live_market_price", {})
     trades = database.list_trades(settings.database_path)
     pnl_periods = database.realized_pnl_periods(settings.database_path, settings.dashboard_timezone)
     active = [item for item in trades if not item.get("closed_at") and (item.get("entry_status") not in {"REJECTED", "CANCELED", "EXPIRED"} or float(item.get("executed_qty") or 0) > 0)]
     open_positions = [item for item in trades if not item.get("closed_at") and float(item.get("executed_qty") or 0) > 0]
-    market_data = latest.get("market") or {}
+    market_data = {**(latest.get("market") or {}), **live}
     current_price = market_data.get("mark_price", market_data.get("price"))
     unrealized_pnl = None
     if current_price is not None:
@@ -190,7 +230,7 @@ def _dashboard_data() -> dict:
     return {
         "mode": "BINANCE USDⓈ-M FUTURES DEMO ONLY",
         "market_data": market_data,
-        "observed_at": latest.get("observed_at"),
+        "observed_at": live.get("observed_at") or latest.get("observed_at"),
         "news": latest.get("news", []),
         "collection_error": latest.get("error"),
         "history": _recent_history(),
@@ -209,21 +249,80 @@ def _dashboard_data() -> dict:
     }
 
 
+async def _collector_event(kind: str, data: dict) -> None:
+    if kind == "market_price":
+        app.state.live_market_price = data
+        app.state.collection_error = None
+        await _broadcast({"type": "market_price", "data": data})
+    elif kind == "analysis_market":
+        app.state.analysis_observed_at = data.get("observed_at")
+        app.state.latest_market_record = data.get("market", {})
+    elif kind == "news":
+        app.state.latest_news = data.get("items", [])
+        await _broadcast({"type": "news", "data": app.state.latest_news})
+    elif kind == "collector_error":
+        app.state.collection_error = data.get("message", "Collector temporarily unavailable")
+        await _broadcast({"type": "collector_error", "data": {"message": app.state.collection_error}})
+
+
+async def _broadcast(message: dict) -> None:
+    for queue in tuple(getattr(app.state, "dashboard_queues", set())):
+        if queue.full():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            queue.put_nowait(message)
+        except asyncio.QueueFull:
+            pass
+
+
+async def _dashboard_push_loop() -> None:
+    while True:
+        if app.state.dashboard_queues:
+            try:
+                await _broadcast({"type": "dashboard", "data": await asyncio.to_thread(_dashboard_data)})
+            except Exception:
+                log.exception("Dashboard websocket refresh failed")
+        await asyncio.sleep(10)
+
+
 @app.on_event("startup")
 async def startup() -> None:
     database.init_db(settings.database_path)
     app.state.order_stream_status = {"state": "starting", "reconnects": 0, "last_event_at": None}
-    app.state.collect_task = asyncio.create_task(collector_loop(settings))
+    app.state.dashboard_queues = set()
+    app.state.websocket_clients = {}
+    app.state.collection_error = None
+    app.state.live_market_price = {}
+    app.state.latest_market_record = {}
+    app.state.latest_news = []
+    for row in read_recent_records(settings.output_path, 500):
+        if row.get("record_type") == "market_snapshot":
+            app.state.latest_market_record = row.get("market", {})
+            app.state.analysis_observed_at = row.get("observed_at")
+        elif row.get("record_type") == "news_update":
+            article = row.get("article")
+            if article and all(item.get("url") != article.get("url") for item in app.state.latest_news):
+                app.state.latest_news.append(article)
+        else:
+            if row.get("market"):
+                app.state.latest_market_record = row["market"]
+                app.state.analysis_observed_at = row.get("observed_at")
+            if row.get("news"):
+                app.state.latest_news = row["news"]
+    app.state.latest_news = app.state.latest_news[-settings.news_limit:]
+    app.state.collect_task = asyncio.create_task(collector_loop(settings, on_event=_collector_event))
+    app.state.dashboard_push_task = asyncio.create_task(_dashboard_push_loop())
     app.state.trade_task = asyncio.create_task(_trade_tracker_loop())
-    app.state.order_stream_task = asyncio.create_task(
-        futures_user_stream_loop(settings, app.state.order_stream_status)
-    )
+    app.state.order_stream_task = asyncio.create_task(futures_user_stream_loop(settings, app.state.order_stream_status))
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
     tasks = []
-    for name in ("collect_task", "trade_task", "order_stream_task"):
+    for name in ("collect_task", "dashboard_push_task", "trade_task", "order_stream_task"):
         task = getattr(app.state, name, None)
         if task:
             task.cancel()
@@ -257,7 +356,7 @@ async def login_page(request: Request):
         return response
 
 
-@app.get("/api/csrf")
+@app.get("/api/csrf", dependencies=[Depends(_rate_limit_public("csrf", 30, 60))])
 def csrf_token(request: Request):
     if not settings.dashboard_password or not settings.jwt_secret:
         raise HTTPException(status_code=503, detail="Set DASHBOARD_PASSWORD and JWT_SECRET in .env before using the dashboard")
@@ -295,7 +394,7 @@ def login(body: LoginRequest, request: Request, _: None = Depends(require_csrf))
     return response
 
 
-@app.post("/api/logout", dependencies=[Depends(require_csrf)])
+@app.post("/api/logout", dependencies=[Depends(require_csrf), Depends(_rate_limit("logout", 10, 60))])
 def logout(_: str = Depends(require_auth)):
     response = JSONResponse({"ok": True})
     response.delete_cookie("access_token", path="/")
@@ -319,29 +418,97 @@ async def home(request: Request):
     return response
 
 
-@app.get("/api/dashboard")
+@app.get("/api/dashboard", dependencies=[Depends(_rate_limit("dashboard", 60, 60))])
 def dashboard(_: str = Depends(require_auth)):
     return _dashboard_data()
 
 
-@app.get("/api/market/price")
+@app.get("/api/market/price", dependencies=[Depends(_rate_limit("market_price", 60, 60))])
 def live_market_price(_: str = Depends(require_auth)):
+    price = getattr(app.state, "live_market_price", None)
+    if not price:
+        raise HTTPException(status_code=503, detail="Live Futures price has not been collected yet")
+    return price
+
+
+@app.websocket("/api/ws")
+async def dashboard_websocket(websocket: WebSocket):
+    expected_host = websocket.headers.get("x-forwarded-host") or websocket.headers.get("host", "")
+    origin = websocket.headers.get("origin", "")
+    forwarded_proto = websocket.headers.get("x-forwarded-proto", "http").split(",", 1)[0].strip()
+    expected_origin = f"{forwarded_proto}://{expected_host}"
+    if not origin or origin.rstrip("/").lower() != expected_origin.rstrip("/").lower():
+        await websocket.close(code=4403)
+        return
+    token = websocket.cookies.get("access_token", "")
     try:
-        return fetch_live_price(settings)
-    except Exception as exc:
-        log.warning("Live Futures price refresh failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=502, detail="Live Futures price is temporarily unavailable") from exc
+        payload = _decode_session_token(token)
+    except HTTPException:
+        await websocket.accept()
+        await websocket.send_json({"type": "auth_error"})
+        await websocket.close(code=4401)
+        return
+    client = websocket.client.host if websocket.client else "unknown"
+    client_counts = app.state.websocket_clients
+    if len(app.state.dashboard_queues) >= 8 or client_counts.get(client, 0) >= 2:
+        await websocket.close(code=4429)
+        return
+    await websocket.accept()
+    client_counts[client] = client_counts.get(client, 0) + 1
+    queue: asyncio.Queue = asyncio.Queue(maxsize=4)
+    app.state.dashboard_queues.add(queue)
+    try:
+        await websocket.send_json({"type": "dashboard", "data": await asyncio.to_thread(_dashboard_data)})
+        async def sender():
+            while True:
+                message = await queue.get()
+                await websocket.send_json(message)
+        send_task = asyncio.create_task(sender())
+        refresh_events: deque[float] = deque()
+        try:
+            while True:
+                if datetime.now(timezone.utc).timestamp() >= float(payload["exp"]):
+                    await websocket.close(code=4401)
+                    break
+                try:
+                    message = await asyncio.wait_for(websocket.receive_json(), timeout=30)
+                except asyncio.TimeoutError:
+                    continue
+                if isinstance(message, dict) and message.get("type") == "refresh":
+                    now = time.monotonic()
+                    while refresh_events and now - refresh_events[0] >= 60:
+                        refresh_events.popleft()
+                    if len(refresh_events) >= 10:
+                        await websocket.close(code=4429, reason="Too many refresh messages")
+                        break
+                    refresh_events.append(now)
+                    await queue.put({"type": "dashboard", "data": await asyncio.to_thread(_dashboard_data)})
+        finally:
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        log.exception("Dashboard websocket closed unexpectedly")
+    finally:
+        app.state.dashboard_queues.discard(queue)
+        remaining = client_counts.get(client, 1) - 1
+        if remaining > 0:
+            client_counts[client] = remaining
+        else:
+            client_counts.pop(client, None)
 
 
-@app.get("/api/export")
+@app.get("/api/export", dependencies=[Depends(_rate_limit("export", 10, 3600))])
 def export_data(_: str = Depends(require_auth)):
     now = datetime.now(timezone.utc)
-    latest = _latest_record() or {}
-    market = latest.get("market") or {}
+    live = getattr(app.state, "live_market_price", {})
+    latest = {"observed_at": getattr(app.state, "analysis_observed_at", None), "market": getattr(app.state, "latest_market_record", {}), "news": getattr(app.state, "latest_news", [])}
+    market = {**(latest.get("market") or {}), **live}
     current_news = _compact_news(latest.get("news", []))
     current_news_urls = {item["url"] for item in current_news if item.get("url")}
     current_market = {
-        "observed_at": latest.get("observed_at"),
+        "observed_at": live.get("observed_at") or latest.get("observed_at"),
         **{name: market[name] for name in ("price", "mark_price", "index_price", "funding_rate", "next_funding_time", "price_change_24h_pct", "high_24h", "low_24h", "quote_volume_24h") if market.get(name) is not None},
     }
     package = {
@@ -359,7 +526,7 @@ def export_data(_: str = Depends(require_auth)):
     )
 
 
-@app.post("/api/trades", status_code=201, dependencies=[Depends(require_csrf)])
+@app.post("/api/trades", status_code=201, dependencies=[Depends(require_csrf), Depends(_rate_limit("trade_submit", 5, 60))])
 def create_demo_trade(body: TradeRequest, _: str = Depends(require_auth)):
     try:
         values = [Decimal(body.entry_price), Decimal(body.investment_usdt), Decimal(body.stop_loss_price), Decimal(body.take_profit_price)]
@@ -388,7 +555,7 @@ def create_demo_trade(body: TradeRequest, _: str = Depends(require_auth)):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
-@app.post("/api/trades/{trade_id}/cancel-entry", dependencies=[Depends(require_csrf)])
+@app.post("/api/trades/{trade_id}/cancel-entry", dependencies=[Depends(require_csrf), Depends(_rate_limit("trade_cancel", 20, 60))])
 def cancel_entry(trade_id: str, _: str = Depends(require_auth)):
     trade = database.get_trade(settings.database_path, trade_id)
     if not trade:
@@ -423,6 +590,6 @@ def cancel_entry(trade_id: str, _: str = Depends(require_auth)):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
-@app.get("/health")
+@app.get("/health", dependencies=[Depends(_rate_limit("health", 30, 60))])
 def health(_: str = Depends(require_auth)):
     return {"ok": True, "mode": "BINANCE USDⓈ-M FUTURES DEMO ONLY"}

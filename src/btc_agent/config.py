@@ -5,8 +5,9 @@ from dotenv import load_dotenv
 
 @dataclass(frozen=True)
 class Settings:
-    poll_interval_seconds: int = 10
+    poll_interval_seconds: int = 2
     news_poll_interval_seconds: int = 120
+    analysis_snapshot_interval_seconds: int = 300
     history_hours: int = 24
     news_limit: int = 20
     enable_openai: bool = False
@@ -34,8 +35,9 @@ class Settings:
         dashboard_password = os.getenv("DASHBOARD_PASSWORD", "")
         jwt_secret = os.getenv("JWT_SECRET", "").strip()
         return cls(
-            poll_interval_seconds=max(1, int(os.getenv("POLL_INTERVAL_SECONDS", "10"))),
+            poll_interval_seconds=max(1, int(os.getenv("POLL_INTERVAL_SECONDS", "2"))),
             news_poll_interval_seconds=max(1, int(os.getenv("NEWS_POLL_INTERVAL_SECONDS", "120"))),
+            analysis_snapshot_interval_seconds=max(60, int(os.getenv("ANALYSIS_SNAPSHOT_INTERVAL_SECONDS", "300"))),
             history_hours=max(1, min(168, int(os.getenv("HISTORY_HOURS", "24")))),
             news_limit=max(1, min(100, int(os.getenv("NEWS_LIMIT", "20")))),
             enable_openai=os.getenv("ENABLE_OPENAI", "false").strip().lower() in {"1", "true", "yes", "on"},
