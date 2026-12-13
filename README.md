@@ -39,6 +39,8 @@ nano .env
 
 Set a long `DASHBOARD_PASSWORD` and an independent random `JWT_SECRET` (both are required; the app does not derive one from the other). Create Binance Demo Trading Futures API credentials and place them in the `BINANCE_FUTURES_DEMO_*` variables. Keep trading keys limited to the permissions needed for demo futures trading.
 
+Every variable listed in `.env.example` must be present and non-empty in `.env` or the service environment before startup. `ENABLE_OPENAI=false` is a valid value when disabled. Startup stops with the names of missing or blank variables; secret values are never printed. Blank assignments anywhere in `.env` also block startup. Numeric settings are checked for valid ranges.
+
 Start locally on the VM:
 
 ```bash

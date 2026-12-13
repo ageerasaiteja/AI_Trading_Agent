@@ -7,13 +7,34 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from dotenv import dotenv_values
 
 from btc_agent import database
-from btc_agent.config import Settings
+from btc_agent.config import REQUIRED_ENV_VARS, Settings, _validate_environment
 from btc_agent import server
 
 
 class FuturesOnlyTests(unittest.TestCase):
+    def test_required_environment_names_match_example(self):
+        example_names = set(dotenv_values(Path(__file__).resolve().parents[1] / ".env.example"))
+        self.assertEqual(set(REQUIRED_ENV_VARS), example_names)
+
+    def test_startup_error_lists_missing_environment_names(self):
+        with self.assertRaises(RuntimeError) as raised:
+            _validate_environment({}, dotenv_path="")
+        message = str(raised.exception)
+        self.assertIn("POLL_INTERVAL_SECONDS", message)
+        self.assertIn("DASHBOARD_PASSWORD", message)
+        self.assertIn("BINANCE_FUTURES_DEMO_API_SECRET", message)
+
+    def test_blank_assignment_in_env_file_blocks_startup(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env_path = Path(temp_dir) / ".env"
+            env_path.write_text("UNUSED_SETTING=   \n", encoding="utf-8")
+            values = {name: "false" if name == "ENABLE_OPENAI" else "set" for name in REQUIRED_ENV_VARS}
+            with self.assertRaisesRegex(RuntimeError, "UNUSED_SETTING"):
+                _validate_environment(values, dotenv_path=str(env_path))
+
     def test_spot_order_modules_and_settings_are_removed(self):
         self.assertIsNone(importlib.util.find_spec("btc_agent.orders"))
         self.assertIsNone(importlib.util.find_spec("btc_agent.binance_demo"))
